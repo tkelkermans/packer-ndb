@@ -28,7 +28,7 @@ The normal workflow is:
 
 Today, the build-ready rows are PostgreSQL Community Edition rows with `provisioning_role=postgresql` and MongoDB rows with `provisioning_role=mongodb`. Other database engines can still appear as `provisioning_role=metadata` rows so the support list is documented, but `build.sh` rejects metadata-only rows until matching Packer/Ansible roles exist.
 
-See `VALIDATION.md` for the current public validation status. Licensing and contribution basics live in `LICENSE`, `CONTRIBUTING.md`, and `SECURITY.md`; operational lessons are tracked in `docs/operational-lessons.md`.
+See `VALIDATION.md` for the current public validation status. Licensing and contribution basics live in `LICENSE`, `CONTRIBUTING.md`, and `SECURITY.md`; operational lessons are tracked in `docs/operational-lessons.md`. A staged proposal for restructuring the project lives in `docs/architecture-proposal.md`.
 
 ## Quick Start
 
@@ -1111,6 +1111,7 @@ this README):
 |-- build.sh
 |-- customizations/
 |-- docs/
+|   |-- architecture-proposal.md
 |   `-- operational-lessons.md
 |-- images.json
 |-- manifests/
