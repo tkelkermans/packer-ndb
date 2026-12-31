@@ -41,10 +41,12 @@ Options:
   --include-ndb LIST    Comma-separated list of NDB versions to include (default: all)
   --include-db-type LIST  Comma-separated list of db_type values (default: pgsql)
   --all-db-types        Disable db_type filtering
-  --max-parallel N      Number of concurrent builds to run (default: 1). Throttling
-                        waits on the oldest in-flight PID (FIFO), not any completed
-                        job. Prefer one outer 'op run --env-file=.env -- $0 ...' when
-                        secrets come from 1Password; do not wrap each child build.
+  --max-parallel N      Number of concurrent builds to run (default: 1). A freed
+                        slot goes to whichever build finishes first. Prism image
+                        import/placement load rises with concurrency, so raise this
+                        against a measured ceiling, not by assumption. Prefer one
+                        outer 'op run --env-file=.env -- $0 ...' when secrets come
+                        from 1Password; do not wrap each child build.
   --allow-rhel          Include RHEL builds (skipped by default)
   --validate            Run in-guest validation after provisioning for each build
   --validate-artifact   Boot and validate each saved artifact after Packer succeeds
@@ -222,7 +224,11 @@ if ! [[ "$MAX_PARALLEL" =~ ^[0-9]+$ ]] || (( MAX_PARALLEL < 1 )); then
 fi
 
 if (( MAX_PARALLEL > 1 )); then
-  echo "Warning: --max-parallel ${MAX_PARALLEL} uses FIFO throttling (waits on the oldest in-flight PID). Prism image import/placement load rises with concurrency. Wrap the suite once with 'op run --env-file=.env --', not per child." >&2
+  if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) )); then
+    echo "Warning: --max-parallel ${MAX_PARALLEL} raises Prism image import/placement load. Wrap the suite once with 'op run --env-file=.env --', not per child." >&2
+  else
+    echo "Warning: --max-parallel ${MAX_PARALLEL} falls back to FIFO throttling because bash ${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]} predates 'wait -n' (bash 4.3+); the suite will block behind the oldest in-flight build. Prism image import/placement load rises with concurrency. Wrap the suite once with 'op run --env-file=.env --', not per child." >&2
+  fi
 fi
 
 if ! command -v jq >/dev/null 2>&1; then
@@ -243,6 +249,8 @@ if [[ "${SKIP_MATRIX_VALIDATION:-false}" != "true" ]]; then
 fi
 
 declare -a ACTIVE_PIDS=()
+# Sparse array indexed by PID, so a failure can name the matrix row it came from.
+declare -a BUILD_LABELS=()
 TEST_FAILURES=0
 
 function terminate_active_builds() {
@@ -270,6 +278,64 @@ function cleanup_on_exit() {
 trap cleanup_on_exit EXIT
 trap 'terminate_active_builds; exit 130' INT TERM
 
+# bash 4.3 added `wait -n`, which returns as soon as ANY background job ends.
+# Without it the pool degrades to the historical FIFO behaviour: still correct,
+# but every free slot is blocked behind the oldest in-flight build.
+# NDB_TEST_FORCE_FIFO exists so the fallback stays exercised on modern bash;
+# it is a selftest hook, not a supported option.
+function scheduler_reclaims_first_finished() {
+  if [[ "${NDB_TEST_FORCE_FIFO:-false}" == "true" ]]; then
+    return 1
+  fi
+  (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3) ))
+}
+
+# bash 5.1 added `wait -n -p VAR`, which reports WHICH job ended. Below that the
+# finished PID has to be inferred, because bare `wait -n` does not say.
+function scheduler_reports_finished_pid() {
+  (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))
+}
+
+function record_build_status() {
+  local status=$1 pid=${2:-}
+  local label="unidentified build"
+  if [[ -n "$pid" ]]; then
+    label="${BUILD_LABELS[$pid]:-process ${pid}}"
+  fi
+  if (( status != 0 )); then
+    TEST_FAILURES=$((TEST_FAILURES + 1))
+    echo "Error: build failed with exit status ${status}: ${label}." >&2
+  fi
+  return 0
+}
+
+function drop_pid() {
+  local target=$1 pid
+  local -a remaining=()
+  for pid in ${ACTIVE_PIDS[@]+"${ACTIVE_PIDS[@]}"}; do
+    if [[ "$pid" == "$target" ]]; then
+      continue
+    fi
+    remaining+=("$pid")
+  done
+  ACTIVE_PIDS=(${remaining[@]+"${remaining[@]}"})
+}
+
+# Only reachable on bash 4.3 to 5.0, where `wait -n` reaped a child but will
+# not name it. A reaped PID no longer answers kill -0; a child that exited but
+# has not been reaped is a zombie and still does, so exactly the reaped one
+# drops out.
+function drop_reaped_pids() {
+  local pid
+  local -a remaining=()
+  for pid in ${ACTIVE_PIDS[@]+"${ACTIVE_PIDS[@]}"}; do
+    if kill -0 "$pid" 2>/dev/null; then
+      remaining+=("$pid")
+    fi
+  done
+  ACTIVE_PIDS=(${remaining[@]+"${remaining[@]}"})
+}
+
 function wait_for_one() {
   local pid=$1
   local status=0
@@ -277,27 +343,61 @@ function wait_for_one() {
     status=0
   else
     status=$?
-    TEST_FAILURES=$((TEST_FAILURES + 1))
-    echo "Error: build process ${pid} failed with exit status ${status}." >&2
+  fi
+  record_build_status "$status" "$pid"
+}
+
+# Free exactly one slot, preferring whichever build finished first. ACTIVE_PIDS
+# tracks only unreaped children, so a non-empty array guarantees `wait -n` has
+# something real to return and cannot report "no children" as a build failure.
+function reap_slot() {
+  local before=${#ACTIVE_PIDS[@]}
+  local status=0 finished=""
+
+  if (( before == 0 )); then
+    return 0
+  fi
+
+  if scheduler_reclaims_first_finished; then
+    if scheduler_reports_finished_pid; then
+      if wait -n -p finished; then status=0; else status=$?; fi
+    else
+      if wait -n; then status=0; else status=$?; fi
+    fi
+    record_build_status "$status" "$finished"
+    if [[ -n "$finished" ]]; then
+      drop_pid "$finished"
+    else
+      drop_reaped_pids
+    fi
+  else
+    wait_for_one "${ACTIVE_PIDS[0]}"
+    drop_pid "${ACTIVE_PIDS[0]}"
+  fi
+
+  # The pool must always advance. If bookkeeping and the kernel disagree about
+  # which child just ended, give up the oldest slot rather than spin forever.
+  if (( ${#ACTIVE_PIDS[@]} >= before )); then
+    if (( ${#ACTIVE_PIDS[@]} > 1 )); then
+      ACTIVE_PIDS=("${ACTIVE_PIDS[@]:1}")
+    else
+      ACTIVE_PIDS=()
+    fi
   fi
   return 0
 }
 
 function wait_for_all() {
-  if (( ${#ACTIVE_PIDS[@]} == 0 )); then
-    return 0
-  fi
-  for pid in "${ACTIVE_PIDS[@]}"; do
-    wait_for_one "$pid"
+  while (( ${#ACTIVE_PIDS[@]} > 0 )); do
+    reap_slot
   done
   ACTIVE_PIDS=()
 }
 
 function throttle() {
-  if (( ${#ACTIVE_PIDS[@]} >= MAX_PARALLEL )); then
-    wait_for_one "${ACTIVE_PIDS[0]}"
-    ACTIVE_PIDS=("${ACTIVE_PIDS[@]:1}")
-  fi
+  while (( ${#ACTIVE_PIDS[@]} >= MAX_PARALLEL )); do
+    reap_slot
+  done
 }
 
 function os_allowed() {
@@ -398,6 +498,7 @@ for matrix_file in "${MATRIX_FILES[@]}"; do
     ) </dev/null &
 
     ACTIVE_PIDS+=($!)
+    BUILD_LABELS[$!]="NDB ${ndb_version} ${db_type} ${db_version} on ${os_type} ${os_version}"
     throttle
   done < <(jq -c '.[]' "$matrix_file")
 

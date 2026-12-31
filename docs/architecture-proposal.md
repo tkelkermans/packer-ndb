@@ -17,7 +17,7 @@ be re-checked rather than trusted.
 |---|---|---|---|
 | 1 | Shared Ansible role library with per-version overlays | ~8,000 duplicate lines, kept in lockstep by hand under a byte-identity guard | 3 |
 | 2 | Matrix as base catalog plus per-version deltas | 62 of 80 rows repeat verbatim across two releases | 3 |
-| 3 | Replace the FIFO build throttle with a worker pool | Head-of-line blocking; 3 of 99 rows proven on hardware | 1 |
+| 3 | Replace the FIFO build throttle with a worker pool | Head-of-line blocking; 3 of 99 rows proven on hardware | 1 (done) |
 
 The ordering is the argument. See [Sequencing](#sequencing).
 
@@ -215,17 +215,20 @@ can be checked against release notes. A 1,668-line file cannot.
 
 ### 3. Worker pool, correctly scoped serialization
 
-- Replace `wait_for_one "${ACTIVE_PIDS[0]}"` with `wait -n`, reclaiming the
-  first slot to finish. Declare the bash floor this needs (4.3+); the repo
-  currently declares none.
+- ~~Replace `wait_for_one "${ACTIVE_PIDS[0]}"` with `wait -n`, reclaiming the
+  first slot to finish.~~ Done. `wait -n` needs bash 4.3+ and `wait -n -p`
+  needs 5.1+; rather than declare a floor the repo had never declared, both
+  are feature-detected and the old FIFO path remains as a fallback.
 - Keep E2E serialized per NDB server. Keep the single `op run` wrapper per
   campaign. Stop treating ordinary Packer builds as mutually exclusive.
 - Raise the default above 1 only with a measured Prism concurrency ceiling.
 
-Mine the real durations before planning anything: `scripts/manifest.sh` already
-records `started_at`, `finished_at` and `duration_seconds` per build. No
-build-time figures appear anywhere in the docs, which is why campaign planning
-is currently guesswork. The data exists; it has never been aggregated.
+~~Mine the real durations before planning anything.~~ Done:
+`scripts/campaign_estimate.sh` aggregates the `started_at`, `finished_at` and
+`packer.duration_seconds` that `scripts/manifest.sh` already records, and
+projects the selected rows at a given concurrency. It counts only completed
+successful builds, separates measured rows from extrapolated ones, and refuses
+to print an estimate when no manifest records a completed build.
 
 ## Non-goals
 
@@ -256,10 +259,14 @@ that matters during the collapse is a real build, not a `cmp`.
 
 The duplication is stable, guarded, and currently harmless. It is not the fire.
 
-**Stage 1 — make verification cheap.** Worker pool and scoped serialization.
-Aggregate existing manifest durations into a campaign estimate.
-*Exit:* a full-matrix run has a known wall-clock cost and the scheduler does
-not block on the slowest build.
+**Stage 1 — make verification cheap. Done.** `test.sh` now gives a freed slot
+to whichever build finishes first (`wait -n`, with the historical FIFO path
+kept as a fallback for bash below 4.3 and exercised by a selftest), and
+`scripts/campaign_estimate.sh` turns recorded manifest durations into a
+wall-clock projection. The default concurrency stays 1 until there is a
+measured Prism ceiling, which is question 2 below.
+*Exit met:* the scheduler no longer blocks on the slowest build, and a
+full-matrix run has a known cost as soon as there are manifests to measure.
 
 **Stage 2 — earn a safety net.** Run the five `live_campaign.sh` phases.
 Re-enable the auto-disabled `url-health.yml`. Make a real dent in the 38 RHEL

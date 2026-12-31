@@ -71,7 +71,7 @@ scripts/live_coverage_audit.sh --suggest-runs ndb/2.9/matrix.json ndb/2.10/matri
 scripts/release_scaffold.sh 2.12 --from 2.11   # then human-review against new release notes
 ```
 
-Other scripts: `artifact_validate.sh` (boots disposable VM from saved image — live), `source_image_ssh_probe.sh` (proves cloud-init SSH works on a source image — live), `prism_image_activate.sh` (adds cluster placement — live, dry-run by default), `rhel_readiness.sh` (RHEL env check), `manifest.sh` / `prism.sh` / `source_images.sh` / `postgres_extensions.sh` / `args.sh` / `vm_lifecycle.sh` (sourced libraries), `scripts/selftests/*.sh` (selftest suites).
+Other scripts: `campaign_estimate.sh` (offline wall-clock estimate for a matrix run, from recorded manifest durations; refuses when no manifest records a completed build), `artifact_validate.sh` (boots disposable VM from saved image — live), `source_image_ssh_probe.sh` (proves cloud-init SSH works on a source image — live), `prism_image_activate.sh` (adds cluster placement — live, dry-run by default), `rhel_readiness.sh` (RHEL env check), `manifest.sh` / `prism.sh` / `source_images.sh` / `postgres_extensions.sh` / `args.sh` / `vm_lifecycle.sh` (sourced libraries), `scripts/selftests/*.sh` (selftest suites).
 
 ## Architecture
 

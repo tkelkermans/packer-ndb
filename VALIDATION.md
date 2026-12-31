@@ -77,6 +77,22 @@ order when a lab is available (always `--preflight-images` before E2E):
 4. NDB **2.11** first-of-each-OS smoke (scaffold/review landed; no live proof yet).
 5. Debian 12 MongoDB (buildable in 2.11; never built here).
 
+Estimate the cost before committing to a run. `scripts/campaign_estimate.sh`
+aggregates the durations already recorded in `manifests/` and projects the
+selected rows at a given concurrency:
+
+```bash
+scripts/campaign_estimate.sh
+scripts/campaign_estimate.sh --allow-rhel --max-parallel 4
+```
+
+It refuses to answer when no manifest records a completed build, and it counts
+extrapolated rows separately from measured ones.
+
+`test.sh --max-parallel N` gives a freed slot to whichever build finishes
+first, so a slow row no longer holds up the queue behind it. The default stays
+1: raise it against a measured Prism image import ceiling, not by assumption.
+
 Orchestrate the campaign with `scripts/live_campaign.sh` (dry-run first):
 
 ```bash

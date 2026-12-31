@@ -1076,6 +1076,29 @@ scripts/live_coverage_audit.sh ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11
 
 The goal state is `Missing live rows: 0`. If rows still show as missing, rerun only those rows after resolving the recorded manifest error or Prism-side failure.
 
+### Estimating How Long A Run Will Take
+
+Manifests record how long each build actually took. Aggregate them before
+committing to a long run, so the plan rests on measured durations rather than
+a guess:
+
+```bash
+scripts/campaign_estimate.sh
+scripts/campaign_estimate.sh --allow-rhel --max-parallel 4
+scripts/campaign_estimate.sh --json | jq '.estimate'
+```
+
+The report gives the median observed build time, a per-OS and per-engine
+breakdown, and the projected wall clock for the selected rows at a given
+concurrency. Rows with no comparable build on record fall back to the overall
+median and are counted separately, so you can see how much of the total is
+measured and how much is extrapolated. It is offline and needs no credentials.
+
+It refuses to print an estimate when no manifest records a completed build:
+a number with nothing behind it would be worse than no number. Prism image
+import contention is not modelled, so a high `--max-parallel` figure is a
+lower bound.
+
 ## Reference
 
 ### Less Common Flags
@@ -1089,6 +1112,8 @@ this README):
   `test.sh --exclude-os "OS NAME"` — skip an OS across the matrix run;
   `test.sh --dry-run` — forward `--dry-run` to every selected `build.sh` row.
 - `scripts/live_coverage_audit.sh --manifest-dir DIR` — audit manifests from
+  a different directory.
+- `scripts/campaign_estimate.sh --manifests DIR` — estimate from manifests in
   a different directory.
 - `scripts/prism_image_activate.sh --wait-timeout SECONDS` — cap the Prism
   task wait when applying image placement.
@@ -1128,6 +1153,7 @@ this README):
 |   |-- args.sh                 (sourced: CLI argument guards)
 |   |-- artifact_validate.sh
 |   |-- build_wizard.sh
+|   |-- campaign_estimate.sh     (wall-clock estimate from recorded manifests)
 |   |-- live_coverage_audit.sh
 |   |-- live_campaign.sh          (recommended live validation campaign)
 |   |-- manifest.sh

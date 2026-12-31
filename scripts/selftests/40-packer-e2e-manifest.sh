@@ -707,3 +707,96 @@ run_live_campaign_tests() {
   grep -q "Lab readiness:" <<<"$output" || fail "live campaign --check-lab missing readiness summary"
   pass "live campaign planner"
 }
+run_campaign_estimate_tests() {
+  # Manifests have always carried durations; nothing aggregated them, so
+  # campaign planning had no measured basis. The estimator must count only
+  # completed successful builds, must refuse rather than invent an answer when
+  # there is no evidence, and must divide by the modelled concurrency.
+  local tmpdir manifests matrix output
+
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf "$tmpdir"' RETURN
+  manifests="$tmpdir/manifests"
+  matrix="$tmpdir/matrix.json"
+  output="$tmpdir/out.json"
+  mkdir -p "$manifests"
+
+  cat > "$matrix" <<'JSON'
+[
+  {"ndb_version":"9.99","db_type":"pgsql","os_type":"Rocky Linux","os_version":"9.99","db_version":"1","provisioning_role":"postgresql"},
+  {"ndb_version":"9.99","db_type":"pgsql","os_type":"Rocky Linux","os_version":"9.99","db_version":"2","provisioning_role":"postgresql"},
+  {"ndb_version":"9.99","db_type":"pgsql","os_type":"Debian","os_version":"12","db_version":"1","provisioning_role":"postgresql"},
+  {"ndb_version":"9.99","db_type":"pgsql","os_type":"Red Hat Enterprise Linux (RHEL)","os_version":"9.7","db_version":"1","provisioning_role":"postgresql"},
+  {"ndb_version":"9.99","db_type":"oracle","os_type":"Rocky Linux","os_version":"9.99","db_version":"1","provisioning_role":"metadata"}
+]
+JSON
+
+  # Two good Rocky builds of 600s and 1800s (median 1200s), one failed build
+  # and one still running. Only the first two may count.
+  cat > "$manifests/good-1.json" <<'JSON'
+{"status":"success","started_at":"2026-06-01T10:00:00Z","finished_at":"2026-06-01T10:10:00Z",
+ "selection":{"os_type":"Rocky Linux","db_type":"pgsql"},"packer":{"duration_seconds":500}}
+JSON
+  cat > "$manifests/good-2.json" <<'JSON'
+{"status":"success","started_at":"2026-06-01T11:00:00Z","finished_at":"2026-06-01T11:30:00Z",
+ "selection":{"os_type":"Rocky Linux","db_type":"pgsql"},"packer":{"duration_seconds":1700}}
+JSON
+  cat > "$manifests/failed.json" <<'JSON'
+{"status":"failed","started_at":"2026-06-01T12:00:00Z","finished_at":"2026-06-01T12:00:30Z",
+ "selection":{"os_type":"Rocky Linux","db_type":"pgsql"},"packer":{"duration_seconds":20}}
+JSON
+  cat > "$manifests/running.json" <<'JSON'
+{"status":"running","started_at":"2026-06-01T13:00:00Z","finished_at":null,
+ "selection":{"os_type":"Rocky Linux","db_type":"pgsql"},"packer":{"duration_seconds":null}}
+JSON
+
+  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --json "$matrix" >"$output" 2>/dev/null; then
+    fail "campaign_estimate.sh failed on a valid manifest set"
+  fi
+
+  [[ "$(jq -r '.observed.builds' "$output")" == "2" ]] \
+    || fail "campaign_estimate.sh counted failed or running builds as observations"
+  [[ "$(jq -r '.observed.median_seconds' "$output")" == "1200" ]] \
+    || fail "campaign_estimate.sh computed the wrong median build duration"
+
+  # metadata and RHEL rows are both excluded by default: 3 rows remain.
+  [[ "$(jq -r '.selected.rows' "$output")" == "3" ]] \
+    || fail "campaign_estimate.sh selected the wrong row set (metadata and RHEL must be excluded by default)"
+  [[ "$(jq -r '.selected.basis.exact' "$output")" == "2" ]] \
+    || fail "campaign_estimate.sh did not match the Rocky rows to their own bucket"
+
+  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --allow-rhel --json "$matrix" >"$output" 2>/dev/null; then
+    fail "campaign_estimate.sh --allow-rhel failed"
+  fi
+  [[ "$(jq -r '.selected.rows' "$output")" == "4" ]] \
+    || fail "campaign_estimate.sh --allow-rhel did not include the RHEL row"
+
+  # 3 rows at 1200s each, three at a time.
+  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --max-parallel 3 --json "$matrix" >"$output" 2>/dev/null; then
+    fail "campaign_estimate.sh --max-parallel failed"
+  fi
+  [[ "$(jq -r '.estimate.serial_seconds' "$output")" == "3600" ]] \
+    || fail "campaign_estimate.sh computed the wrong serial total"
+  [[ "$(jq -r '.estimate.wall_clock_seconds' "$output")" == "1200" ]] \
+    || fail "campaign_estimate.sh did not divide the estimate by --max-parallel"
+
+  # More slots than rows cannot finish sooner than the slowest row.
+  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --max-parallel 10 --json "$matrix" >"$output" 2>/dev/null; then
+    fail "campaign_estimate.sh --max-parallel 10 failed"
+  fi
+  [[ "$(jq -r '.estimate.wall_clock_seconds' "$output")" == "1200" ]] \
+    || fail "campaign_estimate.sh estimated a run shorter than its slowest row"
+
+  mkdir -p "$tmpdir/empty"
+  if "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$tmpdir/empty" --json "$matrix" >/dev/null 2>&1; then
+    fail "campaign_estimate.sh invented an estimate with no manifests to measure"
+  fi
+
+  mkdir -p "$tmpdir/unusable"
+  cp "$manifests/running.json" "$tmpdir/unusable/running.json"
+  if "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$tmpdir/unusable" --json "$matrix" >/dev/null 2>&1; then
+    fail "campaign_estimate.sh produced an estimate from manifests with no completed build"
+  fi
+
+  pass "campaign estimate aggregates recorded build durations"
+}
