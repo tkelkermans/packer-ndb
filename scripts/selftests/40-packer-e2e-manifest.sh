@@ -159,7 +159,7 @@ run_live_coverage_audit_tests() {
   cat > "$matrix_file" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -168,7 +168,7 @@ run_live_coverage_audit_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Debian",
@@ -177,7 +177,7 @@ run_live_coverage_audit_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "MongoDB",
     "db_type": "mongodb",
     "os_type": "Ubuntu Linux",
@@ -186,7 +186,7 @@ run_live_coverage_audit_tests() {
     "provisioning_role": "mongodb"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "Metadata Only",
     "db_type": "oracle",
     "os_type": "Rocky Linux",
@@ -237,7 +237,7 @@ JSON
 }
 JSON
 
-  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --manifest-dir "$manifest_dir" "$matrix_file" >"$output" 2>&1; then
+  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1; then
     fail "live coverage audit unexpectedly passed with missing Debian row"
   fi
 
@@ -247,18 +247,18 @@ JSON
   grep -q $'9.99\tpgsql\tDebian\t12\t18' "$output" || fail "coverage audit did not list missing Debian row"
   ! grep -q "oracle" "$output" || fail "coverage audit included metadata-only row"
 
-  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --manifest-dir "$manifest_dir" "$matrix_file" >"$output" 2>&1; then
+  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1; then
     fail "live coverage audit suggestions unexpectedly passed with missing Debian row"
   fi
   grep -q "Suggested commands for missing rows:" "$output" || fail "coverage audit suggestions missing heading"
   grep -q -- "./build.sh --ci --validate --validate-artifact --manifest --ndb-version 9.99 --db-type pgsql --os Debian --os-version 12 --db-version 18" "$output" || fail "coverage audit suggestions missing Debian build command"
 
-  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --source-image-uuid-map "debian-12=debian-uuid" --manifest-dir "$manifest_dir" "$matrix_file" >"$output" 2>&1; then
+  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --source-image-uuid-map "debian-12=debian-uuid" --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1; then
     fail "live coverage audit UUID suggestions unexpectedly passed with missing Debian row"
   fi
   grep -q -- "./build.sh --ci --validate --validate-artifact --manifest --ndb-version 9.99 --db-type pgsql --os Debian --os-version 12 --db-version 18 --source-image-uuid debian-uuid" "$output" || fail "coverage audit suggestions missing source image UUID"
 
-  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid-map "debian-12=debian-uuid" --manifest-dir "$manifest_dir" "$matrix_file" >"$output" 2>&1; then
+  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid-map "debian-12=debian-uuid" --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1; then
     fail "live coverage audit customization suggestions unexpectedly passed with missing Debian row"
   fi
   grep -q -- "./build.sh --ci --validate --validate-artifact --manifest --ndb-version 9.99 --db-type pgsql --os Debian --os-version 12 --db-version 18 --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid debian-uuid" "$output" || fail "coverage audit suggestions missing customization profile"
@@ -283,7 +283,7 @@ JSON
 }
 JSON
 
-  "$ROOT_DIR/scripts/live_coverage_audit.sh" --manifest-dir "$manifest_dir" "$matrix_file" >"$output" 2>&1 || fail "coverage audit failed after all rows were covered: $(cat "$output")"
+  "$ROOT_DIR/scripts/live_coverage_audit.sh" --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1 || fail "coverage audit failed after all rows were covered: $(cat "$output")"
   grep -q "Missing live rows: 0" "$output" || fail "coverage audit did not report full coverage"
 
   pass "live coverage audit"
@@ -507,7 +507,7 @@ SH
       --customization-enabled \
       --customization-profile-name enterprise-example \
       --customization-profile-file "$ROOT_DIR/customizations/profiles/enterprise-example.yml" \
-      --customization-roles-path "$ROOT_DIR/ansible/2.10/roles:$ROOT_DIR/customizations/examples/enterprise-validation/roles" \
+      --customization-roles-path "$ROOT_DIR/ansible/roles:$ROOT_DIR/customizations/examples/enterprise-validation/roles" \
       --result-file "$tmpdir/custom-result.json" >/dev/null
   ) || fail "custom artifact validation success path failed"
 
@@ -678,13 +678,35 @@ run_ndb_e2e_validate_static_tests() {
   pass "NDB E2E validation runner static guards"
 }
 run_release_scaffold_tests() {
-  local output test_version
-  test_version="99.$(date +%s)"
-  output=$("$ROOT_DIR/scripts/release_scaffold.sh" "$test_version" --from 2.10 --dry-run)
-  grep -q "ansible/${test_version}" <<<"$output" || fail "release scaffold dry-run"
-  [[ ! -e "$ROOT_DIR/ndb/$test_version" ]] || fail "release scaffold dry-run created ndb/$test_version"
-  [[ ! -e "$ROOT_DIR/ansible/$test_version" ]] || fail "release scaffold dry-run created ansible/$test_version"
-  pass "release scaffold dry-run"
+  local tmpdir output before
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf "$tmpdir"' RETURN
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
+  cp "$ROOT_DIR"/scripts/{release_scaffold,matrix_validate,catalog,source_images,prism}.sh "$tmpdir/scripts/"
+  cp "$ROOT_DIR/images.json" "$tmpdir/images.json"
+  cp "$ROOT_DIR/ndb/catalog.json" "$tmpdir/ndb/catalog.json"
+  cp -R "$ROOT_DIR/ndb/2.11" "$tmpdir/ndb/2.11"
+  before=$(cksum < "$tmpdir/ndb/catalog.json")
+
+  output=$("$tmpdir/scripts/release_scaffold.sh" 99.1 --from 2.11 --dry-run)
+  grep -q "Would add NDB 99.1" <<<"$output" || fail "release scaffold dry-run"
+  [[ ! -e "$tmpdir/ndb/99.1" ]] || fail "release scaffold dry-run created ndb/99.1"
+  [[ "$(cksum < "$tmpdir/ndb/catalog.json")" == "$before" ]] || fail "release scaffold dry-run changed the catalog"
+
+  "$tmpdir/scripts/release_scaffold.sh" 99.1 --from 2.11 >/dev/null || fail "release scaffold failed"
+  [[ "$(catalog_rows "$tmpdir/ndb/catalog.json" 99.1 | jq -S 'map(del(.ndb_version))')" == "$(catalog_rows "$ROOT_DIR/ndb/catalog.json" 2.11 | jq -S 'map(del(.ndb_version))')" ]] \
+    || fail "scaffolded release does not match the release it was copied from"
+  [[ "$(catalog_rows "$tmpdir/ndb/catalog.json" 2.9 2.10 2.11)" == "$(catalog_rows "$ROOT_DIR/ndb/catalog.json")" ]] \
+    || fail "release scaffold changed an existing release"
+  grep -q "release notes" "$tmpdir/ndb/99.1/REVIEW.md" || fail "release scaffold did not write a review checklist"
+  grep -q "Unreviewed copy from NDB 2.11" "$tmpdir/ndb/99.1/ndb-99.1-pgsql.md" || fail "release scaffold did not mark copied notes as unreviewed"
+  if "$tmpdir/scripts/release_scaffold.sh" 99.1 --from 2.11 >/dev/null 2>&1; then
+    fail "release scaffold overwrote an existing release"
+  fi
+  if "$tmpdir/scripts/release_scaffold.sh" 99.2 --from 98.0 >/dev/null 2>&1; then
+    fail "release scaffold accepted an unknown source release"
+  fi
+  pass "release scaffold"
 }
 run_live_campaign_tests() {
   bash -n "$ROOT_DIR/scripts/live_campaign.sh" || fail "live campaign script has shell syntax errors"
@@ -723,11 +745,11 @@ run_campaign_estimate_tests() {
 
   cat > "$matrix" <<'JSON'
 [
-  {"ndb_version":"9.99","db_type":"pgsql","os_type":"Rocky Linux","os_version":"9.99","db_version":"1","provisioning_role":"postgresql"},
-  {"ndb_version":"9.99","db_type":"pgsql","os_type":"Rocky Linux","os_version":"9.99","db_version":"2","provisioning_role":"postgresql"},
-  {"ndb_version":"9.99","db_type":"pgsql","os_type":"Debian","os_version":"12","db_version":"1","provisioning_role":"postgresql"},
-  {"ndb_version":"9.99","db_type":"pgsql","os_type":"Red Hat Enterprise Linux (RHEL)","os_version":"9.7","db_version":"1","provisioning_role":"postgresql"},
-  {"ndb_version":"9.99","db_type":"oracle","os_type":"Rocky Linux","os_version":"9.99","db_version":"1","provisioning_role":"metadata"}
+  {"ndb_versions":["9.99"],"db_type":"pgsql","os_type":"Rocky Linux","os_version":"9.99","db_version":"1","provisioning_role":"postgresql"},
+  {"ndb_versions":["9.99"],"db_type":"pgsql","os_type":"Rocky Linux","os_version":"9.99","db_version":"2","provisioning_role":"postgresql"},
+  {"ndb_versions":["9.99"],"db_type":"pgsql","os_type":"Debian","os_version":"12","db_version":"1","provisioning_role":"postgresql"},
+  {"ndb_versions":["9.99"],"db_type":"pgsql","os_type":"Red Hat Enterprise Linux (RHEL)","os_version":"9.7","db_version":"1","provisioning_role":"postgresql"},
+  {"ndb_versions":["9.99"],"db_type":"oracle","os_type":"Rocky Linux","os_version":"9.99","db_version":"1","provisioning_role":"metadata"}
 ]
 JSON
 
@@ -750,7 +772,7 @@ JSON
  "selection":{"os_type":"Rocky Linux","db_type":"pgsql"},"packer":{"duration_seconds":null}}
 JSON
 
-  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --json "$matrix" >"$output" 2>/dev/null; then
+  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --json --catalog "$matrix" >"$output" 2>/dev/null; then
     fail "campaign_estimate.sh failed on a valid manifest set"
   fi
 
@@ -765,14 +787,14 @@ JSON
   [[ "$(jq -r '.selected.basis.exact' "$output")" == "2" ]] \
     || fail "campaign_estimate.sh did not match the Rocky rows to their own bucket"
 
-  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --allow-rhel --json "$matrix" >"$output" 2>/dev/null; then
+  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --allow-rhel --json --catalog "$matrix" >"$output" 2>/dev/null; then
     fail "campaign_estimate.sh --allow-rhel failed"
   fi
   [[ "$(jq -r '.selected.rows' "$output")" == "4" ]] \
     || fail "campaign_estimate.sh --allow-rhel did not include the RHEL row"
 
   # 3 rows at 1200s each, three at a time.
-  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --max-parallel 3 --json "$matrix" >"$output" 2>/dev/null; then
+  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --max-parallel 3 --json --catalog "$matrix" >"$output" 2>/dev/null; then
     fail "campaign_estimate.sh --max-parallel failed"
   fi
   [[ "$(jq -r '.estimate.serial_seconds' "$output")" == "3600" ]] \
@@ -781,20 +803,20 @@ JSON
     || fail "campaign_estimate.sh did not divide the estimate by --max-parallel"
 
   # More slots than rows cannot finish sooner than the slowest row.
-  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --max-parallel 10 --json "$matrix" >"$output" 2>/dev/null; then
+  if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --max-parallel 10 --json --catalog "$matrix" >"$output" 2>/dev/null; then
     fail "campaign_estimate.sh --max-parallel 10 failed"
   fi
   [[ "$(jq -r '.estimate.wall_clock_seconds' "$output")" == "1200" ]] \
     || fail "campaign_estimate.sh estimated a run shorter than its slowest row"
 
   mkdir -p "$tmpdir/empty"
-  if "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$tmpdir/empty" --json "$matrix" >/dev/null 2>&1; then
+  if "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$tmpdir/empty" --json --catalog "$matrix" >/dev/null 2>&1; then
     fail "campaign_estimate.sh invented an estimate with no manifests to measure"
   fi
 
   mkdir -p "$tmpdir/unusable"
   cp "$manifests/running.json" "$tmpdir/unusable/running.json"
-  if "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$tmpdir/unusable" --json "$matrix" >/dev/null 2>&1; then
+  if "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$tmpdir/unusable" --json --catalog "$matrix" >/dev/null 2>&1; then
     fail "campaign_estimate.sh produced an estimate from manifests with no completed build"
   fi
 

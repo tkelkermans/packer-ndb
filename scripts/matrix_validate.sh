@@ -21,29 +21,20 @@ fi
 if (( $# > 0 )); then
   MATRIX_FILES=("$@")
 else
-  # Expand from the repo root so the default glob works from any cwd.
-  MATRIX_FILES=("${MATRIX_VALIDATE_ROOT_DIR}"/ndb/*/matrix.json)
-fi
-
-if (( ${#MATRIX_FILES[@]} == 0 )) || [[ ! -e "${MATRIX_FILES[0]}" ]]; then
-  echo "Error: No matrix files found under ndb/." >&2
-  exit 1
+  MATRIX_FILES=("${MATRIX_VALIDATE_ROOT_DIR}/ndb/catalog.json")
 fi
 
 validate_matrix_file() {
   local matrix_file=$1
-  local expected_version
   local errors
 
   if [[ ! -f "$matrix_file" ]]; then
     echo "Matrix validation failed (${matrix_file}):" >&2
-    echo "  - Matrix file not found: ${matrix_file}" >&2
+    echo "  - Catalog file not found: ${matrix_file}" >&2
     return 1
   fi
 
-  expected_version=$(basename "$(dirname "$matrix_file")")
-
-  if ! errors=$(jq -r --arg expected "$expected_version" '
+  if ! errors=$(jq -r '
     def trim_string: gsub("^\\s+|\\s+$"; "");
     def nonempty_string: type == "string" and (trim_string | length > 0);
     def display($value): if $value == null then "None" else ($value | tostring) end;
@@ -67,14 +58,18 @@ validate_matrix_file() {
             "[\($idx)] entry must be an object (got \($entry | type))"
           else
             (
-              ["ndb_version", "engine", "db_type", "os_type", "os_version", "db_version", "provisioning_role"][]
+              ["engine", "db_type", "os_type", "os_version", "db_version", "provisioning_role"][]
               as $field
               | select((($entry | has($field)) | not) or (($entry[$field] | type) != "string") or (($entry[$field] | trim_string) == ""))
               | "\(ctx($idx; $entry)): missing, non-string, or empty field '\''\($field)'\''"
             ),
             (
-              select($expected != "" and ($entry.ndb_version // null) != $expected)
-              | "\(ctx($idx; $entry)): ndb_version \($entry.ndb_version | tojson) does not match path version \($expected | tojson)"
+              select(($entry.ndb_versions | type) != "array" or ($entry.ndb_versions | length) == 0 or any($entry.ndb_versions[]; (type != "string") or (test("^[0-9]+(\\.[0-9]+)+$") | not)))
+              | "\(ctx($idx; $entry)): '\''ndb_versions'\'' must be a non-empty list of NDB versions such as [\"2.10\", \"2.11\"]"
+            ),
+            (
+              select(($entry.ndb_versions | type) == "array" and (($entry.ndb_versions | length) != ($entry.ndb_versions | unique | length)))
+              | "\(ctx($idx; $entry)): '\''ndb_versions'\'' must not contain duplicates"
             ),
             (
               select(($entry.db_version | type == "string") and ($entry.db_version | contains("/")))
@@ -189,7 +184,7 @@ validate_matrix_file() {
             (
               $entry
               | keys[]
-              | select(IN("ndb_version", "engine", "db_type", "os_type", "os_version", "db_version", "provisioning_role", "qualified_extensions", "qualified_extensions_empty_reason", "ha_components", "postgres_qualified_version_range", "postgres_package_version_prefix", "postgres_package_use_archive", "mongodb_edition", "deployment", "notes") | not)
+              | select(IN("ndb_versions", "engine", "db_type", "os_type", "os_version", "db_version", "provisioning_role", "qualified_extensions", "qualified_extensions_empty_reason", "ha_components", "postgres_qualified_version_range", "postgres_package_version_prefix", "postgres_package_use_archive", "mongodb_edition", "deployment", "notes") | not)
               | "\(ctx($idx; $entry)): unknown key '\''\(.)'\''; extend the allowlist in scripts/matrix_validate.sh when adding schema fields"
             ),
             (
@@ -211,8 +206,13 @@ validate_matrix_file() {
           end
       ),
       (
-        [.[] | select(type == "object")]
+        # Checked per NDB version: two entries may describe the same database and
+        # OS only when they belong to different releases.
+        [.[] | select(type == "object") | . as $e
+          | (if ($e.ndb_versions | type) == "array" then $e.ndb_versions[] else null end) as $v
+          | $e + {ndb_version: $v}]
         | group_by([
+            .ndb_version,
             .db_type,
             .os_type,
             .os_version,
@@ -223,7 +223,14 @@ validate_matrix_file() {
           ])[]
         | select(length > 1)
         | .[0] as $entry
-        | "\(ctx("duplicate"; $entry)): duplicate combination [db_type=\($entry.db_type | tojson), os_type=\($entry.os_type | tojson), os_version=\($entry.os_version | tojson), db_version=\($entry.db_version | tojson), mongodb_edition=\(($entry.mongodb_edition // "") | tojson), deployment=\(deployment_key($entry) | tojson), provisioning_role=\(($entry.provisioning_role // "") | tojson)]"
+        | "\(ctx("duplicate"; $entry)): duplicate combination [ndb_version=\($entry.ndb_version | tojson), db_type=\($entry.db_type | tojson), os_type=\($entry.os_type | tojson), os_version=\($entry.os_version | tojson), db_version=\($entry.db_version | tojson), mongodb_edition=\(($entry.mongodb_edition // "") | tojson), deployment=\(deployment_key($entry) | tojson), provisioning_role=\(($entry.provisioning_role // "") | tojson)]"
+      ),
+      (
+        # Entries that differ only in ndb_versions describe one image.
+        [.[] | select(type == "object")]
+        | group_by(del(.ndb_versions))[]
+        | select(length > 1)
+        | "\(ctx("split"; .[0])): \(length) entries differ only in '\''ndb_versions'\''; merge them into one"
       )
     end
   ' "$matrix_file" 2>&1); then

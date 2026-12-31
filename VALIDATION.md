@@ -20,12 +20,12 @@ Run the static gates before trusting any change:
 ```bash
 bash -n build.sh test.sh scripts/*.sh scripts/selftests/*.sh
 printf '%s\n' build.sh test.sh scripts/*.sh scripts/selftests/*.sh | xargs -n1 shellcheck -S warning
-jq empty images.json ndb/*/matrix.json
-scripts/matrix_validate.sh ndb/*/matrix.json
+jq empty images.json ndb/catalog.json
+scripts/matrix_validate.sh
 bash scripts/selftest.sh
 packer fmt -check packer/
-for v in ansible/*/; do ANSIBLE_ROLES_PATH="${v}roles" ansible-playbook --syntax-check "${v}playbooks/site.yml"; done
-for v in ansible/*/; do ANSIBLE_ROLES_PATH="${v}roles" ansible-lint --profile basic "$v"; done
+ANSIBLE_ROLES_PATH=ansible/roles ansible-playbook --syntax-check ansible/playbooks/site.yml
+ANSIBLE_ROLES_PATH=ansible/roles ansible-lint --profile basic ansible
 for roles_dir in customizations/examples/*/roles; do ANSIBLE_ROLES_PATH="$roles_dir" ansible-lint --profile basic "$roles_dir"; done
 git diff --check
 ```
@@ -54,7 +54,7 @@ Manifests under `manifests/` record what you have built locally. Audit them
 against the matrix:
 
 ```bash
-scripts/live_coverage_audit.sh ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh
 ```
 
 A manifest proves a build *happened*; it does not prove the image still exists
@@ -239,14 +239,14 @@ Run the RHEL live matrix:
 Audit full coverage:
 
 ```bash
-scripts/live_coverage_audit.sh ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh
 ```
 
 To generate individual recovery commands that include both staged RHEL image
 UUIDs and a local repository customization profile:
 
 ```bash
-scripts/live_coverage_audit.sh --suggest-runs --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid-map "rhel-9.6=${RHEL_96_UUID},rhel-9.7=${RHEL_97_UUID}" ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh --suggest-runs --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid-map "rhel-9.6=${RHEL_96_UUID},rhel-9.7=${RHEL_97_UUID}"
 ```
 
 Completion requires:

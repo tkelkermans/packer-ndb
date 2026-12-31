@@ -2,12 +2,15 @@
 set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# shellcheck source=scripts/catalog.sh
+source "$ROOT_DIR/scripts/catalog.sh"
 
 usage() {
   cat <<'EOF'
 Usage: scripts/release_scaffold.sh NEW_VERSION --from OLD_VERSION [--dry-run]
 
-Creates ndb/NEW_VERSION and ansible/NEW_VERSION from an existing release.
+Adds NEW_VERSION to every catalog entry that supports OLD_VERSION, and creates
+ndb/NEW_VERSION with a review checklist.
 
 Examples:
   scripts/release_scaffold.sh 2.12 --from 2.11
@@ -106,84 +109,70 @@ validate_version "NEW_VERSION" "$NEW_VERSION"
 validate_version "OLD_VERSION" "$FROM_VERSION"
 
 cd "$ROOT_DIR"
+CATALOG_FILE="ndb/catalog.json"
+require_command jq
 
-for source_path in "ndb/${FROM_VERSION}" "ansible/${FROM_VERSION}"; do
-  if [[ ! -d "$source_path" ]]; then
-    printf 'Error: source path missing: %s\n' "$source_path" >&2
-    exit 1
-  fi
-done
+catalog_require_version "$CATALOG_FILE" "$FROM_VERSION" || exit 1
+if catalog_require_version "$CATALOG_FILE" "$NEW_VERSION" 2>/dev/null; then
+  printf 'Error: NDB %s is already in %s\n' "$NEW_VERSION" "$CATALOG_FILE" >&2
+  exit 1
+fi
+if [[ -e "ndb/${NEW_VERSION}" ]]; then
+  printf 'Error: target already exists: ndb/%s\n' "$NEW_VERSION" >&2
+  exit 1
+fi
 
-for target_path in "ndb/${NEW_VERSION}" "ansible/${NEW_VERSION}"; do
-  if [[ -e "$target_path" ]]; then
-    printf 'Error: target already exists: %s\n' "$target_path" >&2
-    exit 1
-  fi
-done
+entry_count=$(jq --arg from "$FROM_VERSION" '[.[] | select(.ndb_versions | index($from))] | length' "$CATALOG_FILE")
 
 if [[ "$DRY_RUN" == "true" ]]; then
-  printf 'Would copy ndb/%s to ndb/%s\n' "$FROM_VERSION" "$NEW_VERSION"
-  printf 'Would copy ansible/%s to ansible/%s\n' "$FROM_VERSION" "$NEW_VERSION"
-  printf 'Would rewrite ndb_version values in ndb/%s/matrix.json\n' "$NEW_VERSION"
-  printf 'Would create ndb/%s/REVIEW.md\n' "$NEW_VERSION"
+  printf 'Would add NDB %s to the %s catalog entries that support %s\n' "$NEW_VERSION" "$entry_count" "$FROM_VERSION"
+  printf 'Would create ndb/%s with REVIEW.md and unreviewed copies of the %s notes\n' "$NEW_VERSION" "$FROM_VERSION"
   exit 0
 fi
 
-require_command jq ansible-playbook cp
-
 STAGING_DIR=$(mktemp -d ".release-scaffold-${NEW_VERSION}.XXXXXX")
-mkdir -p "$STAGING_DIR/ndb" "$STAGING_DIR/ansible"
+mkdir -p "$STAGING_DIR/docs"
 
-cp -R "ndb/${FROM_VERSION}" "$STAGING_DIR/ndb/${NEW_VERSION}"
-cp -R "ansible/${FROM_VERSION}" "$STAGING_DIR/ansible/${NEW_VERSION}"
+jq --arg from "$FROM_VERSION" --arg new "$NEW_VERSION" \
+  'map(if (.ndb_versions | index($from)) then .ndb_versions += [$new] else . end)' \
+  "$CATALOG_FILE" > "$STAGING_DIR/catalog.json"
+scripts/matrix_validate.sh "$STAGING_DIR/catalog.json"
 
-if [[ -f "$STAGING_DIR/ndb/${NEW_VERSION}/matrix.json" ]]; then
-  tmp=$(mktemp)
-  jq --arg version "$NEW_VERSION" 'map(.ndb_version = $version)' "$STAGING_DIR/ndb/${NEW_VERSION}/matrix.json" > "$tmp"
-  mv "$tmp" "$STAGING_DIR/ndb/${NEW_VERSION}/matrix.json"
-  # mktemp honours a restrictive umask; matrices are world-readable repo data.
-  chmod 0644 "$STAGING_DIR/ndb/${NEW_VERSION}/matrix.json"
-fi
-
-# Version-named companion docs (e.g. ndb-<ver>-pgsql.md) would otherwise land in
-# the new tree still carrying the previous version in both name and content.
-for doc in "$STAGING_DIR/ndb/${NEW_VERSION}/ndb-${FROM_VERSION}-"*.md; do
+# Copied notes still describe the previous release, so mark them as such.
+for doc in "ndb/${FROM_VERSION}/ndb-${FROM_VERSION}-"*.md; do
   [[ -e "$doc" ]] || continue
-  renamed=${doc/ndb-${FROM_VERSION}-/ndb-${NEW_VERSION}-}
-  mv "$doc" "$renamed"
-  printf '> **Unreviewed copy from NDB %s.** Every statement below still describes\n> %s and must be rewritten against the NDB %s release notes.\n\n' \
-    "$FROM_VERSION" "$FROM_VERSION" "$NEW_VERSION" | cat - "$renamed" > "${renamed}.tmp"
-  mv "${renamed}.tmp" "$renamed"
+  renamed=$(basename "$doc")
+  renamed=${renamed/ndb-${FROM_VERSION}-/ndb-${NEW_VERSION}-}
+  {
+    printf '> **Unreviewed copy from NDB %s.** Every statement below still describes\n> %s and must be rewritten against the NDB %s release notes.\n\n' \
+      "$FROM_VERSION" "$FROM_VERSION" "$NEW_VERSION"
+    cat "$doc"
+  } > "$STAGING_DIR/docs/$renamed"
 done
 
-cat > "$STAGING_DIR/ndb/${NEW_VERSION}/REVIEW.md" <<EOF
+cat > "$STAGING_DIR/docs/REVIEW.md" <<EOF
 # NDB ${NEW_VERSION} Release Review
 
-Review these items before building this release:
+\`scripts/release_scaffold.sh\` added ${NEW_VERSION} to every catalog entry that
+supports ${FROM_VERSION}. Review these items before building this release:
 
-- Confirm every PostgreSQL row against the NDB ${NEW_VERSION} release notes.
-- Confirm every MongoDB row (edition, deployment list, version ranges)
-  against the NDB ${NEW_VERSION} release notes.
+- For each entry in ndb/catalog.json listing ${NEW_VERSION}, confirm it against
+  the NDB ${NEW_VERSION} release notes. Remove ${NEW_VERSION} from entries that are
+  no longer supported.
+- Where ${NEW_VERSION} needs different values (HA components, version ranges,
+  package pins), remove ${NEW_VERSION} from the existing entry and add a separate
+  entry for it. Editing the shared entry would change the older releases too.
+- Add entries for combinations that are new in ${NEW_VERSION}.
 - Confirm OS versions and source image entries exist in images.json.
 - Confirm PostgreSQL extensions are available for each OS and DB version.
-- Confirm HA metadata versions for Patroni and etcd.
-- Run scripts/matrix_validate.sh ndb/${NEW_VERSION}/matrix.json.
-- Run Ansible syntax check for ansible/${NEW_VERSION}/playbooks/site.yml.
-- Update the ansible tree drift allowlist in
-  scripts/selftests/80-docs-and-drift.sh (run_ansible_tree_drift_tests) if
-  this release intentionally diverges from ${FROM_VERSION}.
-
-CI note: the ansible syntax-check loop in .github/workflows/ci.yml is
-glob-derived from ansible/*/ and covers this release automatically.
+- Run scripts/matrix_validate.sh.
 EOF
 
-scripts/matrix_validate.sh "$STAGING_DIR/ndb/${NEW_VERSION}/matrix.json"
-ANSIBLE_CONFIG="$STAGING_DIR/ansible/${NEW_VERSION}/ansible.cfg" ansible-playbook -i "$STAGING_DIR/ansible/${NEW_VERSION}/inventory/hosts" "$STAGING_DIR/ansible/${NEW_VERSION}/playbooks/site.yml" --syntax-check
-
+# Publish the notes first: if replacing the catalog fails, cleanup removes them
+# and the catalog is untouched.
 PUBLISHED_TARGETS+=("ndb/${NEW_VERSION}")
-mv "$STAGING_DIR/ndb/${NEW_VERSION}" "ndb/${NEW_VERSION}"
-PUBLISHED_TARGETS+=("ansible/${NEW_VERSION}")
-mv "$STAGING_DIR/ansible/${NEW_VERSION}" "ansible/${NEW_VERSION}"
+mv "$STAGING_DIR/docs" "ndb/${NEW_VERSION}"
+cat "$STAGING_DIR/catalog.json" > "$CATALOG_FILE"
 SCAFFOLD_COMPLETE=true
 
-printf 'Created ndb/%s and ansible/%s\n' "$NEW_VERSION" "$NEW_VERSION"
+printf 'Added NDB %s to %s catalog entries and created ndb/%s\n' "$NEW_VERSION" "$entry_count" "$NEW_VERSION"

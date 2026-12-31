@@ -108,7 +108,7 @@ print_commands() {
   printf 'Set NDB_RHEL_ORGID and NDB_RHEL_ACTIVATIONKEY before running --rhel-repository-check or live RHEL builds that need Red Hat CDN repositories.\n'
   printf 'scripts/source_image_ssh_probe.sh --source-image-uuid "${RHEL_97_UUID}" --rhel-repository-check --ssh-timeout 900\n'
   printf './test.sh --allow-rhel --include-os "Red Hat Enterprise Linux (RHEL)" --validate --validate-artifact --manifest --continue-on-error --max-parallel 1\n'
-  printf 'scripts/live_coverage_audit.sh ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json\n'
+  printf 'scripts/live_coverage_audit.sh\n'
 }
 
 scan_prism_images() {

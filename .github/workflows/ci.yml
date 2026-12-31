@@ -49,16 +49,16 @@ jobs:
       - name: ShellCheck
         # Per-file invocation: a single multi-file run cross-contaminates
         # shellcheck's variable analysis between scripts (false SC2178/SC2128).
-        # Role helper scripts under ansible/*/roles/*/files are covered too.
+        # Role helper scripts under ansible/roles/*/files are covered too.
         run: |
           printf '%s\n' build.sh test.sh scripts/*.sh scripts/selftests/*.sh | xargs -n1 shellcheck -S warning
           find ansible -path '*/files/*.sh' -type f -print0 | xargs -0 -r -n1 shellcheck -S warning
 
       - name: JSON validity
-        run: jq empty images.json ndb/*/matrix.json
+        run: jq empty images.json ndb/catalog.json
 
       - name: Matrix validation
-        run: scripts/matrix_validate.sh ndb/*/matrix.json
+        run: scripts/matrix_validate.sh
 
       - name: Self-tests
         run: bash scripts/selftest.sh
@@ -84,8 +84,8 @@ jobs:
             -var os_type="Rocky Linux" \
             -var os_version=9.7 \
             -var source_image_uri=https://example.invalid/source.qcow2 \
-            -var ansible_site_playbook=ansible/2.10/playbooks/site.yml \
-            -var "ansible_config_path=ANSIBLE_CONFIG=ansible/2.10/ansible.cfg" \
+            -var ansible_site_playbook=ansible/playbooks/site.yml \
+            -var "ansible_config_path=ANSIBLE_CONFIG=ansible/ansible.cfg" \
             -var ansible_extra_vars_file=/tmp/ci-ansible-vars.json \
             -var "ssh_public_key=$(cat packer/id_rsa.pub)" \
             packer/
@@ -102,31 +102,23 @@ jobs:
             -var os_type="Rocky Linux" \
             -var os_version=9.7 \
             -var source_image_uri=https://example.invalid/source.qcow2 \
-            -var ansible_site_playbook=ansible/2.10/playbooks/site.yml \
-            -var "ansible_config_path=ANSIBLE_CONFIG=ansible/2.10/ansible.cfg" \
+            -var ansible_site_playbook=ansible/playbooks/site.yml \
+            -var "ansible_config_path=ANSIBLE_CONFIG=ansible/ansible.cfg" \
             -var ansible_extra_vars_file=/tmp/ci-ansible-vars.json \
             -var "ssh_public_key=$(cat packer/id_rsa.pub)" \
             packer/
 
       - name: Ansible syntax check
-        # Glob-derived so a release scaffolded with release_scaffold.sh gets
-        # CI coverage without editing this workflow.
         run: |
-          for ver_dir in ansible/*/; do
-            ver=$(basename "$ver_dir")
-            ANSIBLE_CONFIG="ansible/${ver}/ansible.cfg" ansible-playbook \
-              -i "ansible/${ver}/inventory/hosts" \
-              --syntax-check "ansible/${ver}/playbooks/site.yml"
-          done
+          ANSIBLE_CONFIG=ansible/ansible.cfg ansible-playbook \
+            -i ansible/inventory/hosts \
+            --syntax-check ansible/playbooks/site.yml
 
       - name: Ansible lint
-        # Per-tree so role resolution works; config in .ansible-lint.
-        # Also lint committed customization example roles (no playbooks; roles only).
+        # Config in .ansible-lint. Also lints the committed customization
+        # example roles (no playbooks; roles only).
         run: |
-          for ver_dir in ansible/*/; do
-            ver=$(basename "$ver_dir")
-            ANSIBLE_ROLES_PATH="ansible/${ver}/roles" ansible-lint --profile basic "ansible/${ver}"
-          done
+          ANSIBLE_ROLES_PATH=ansible/roles ansible-lint --profile basic ansible
           for roles_dir in customizations/examples/*/roles; do
             [ -d "$roles_dir" ] || continue
             ANSIBLE_ROLES_PATH="$roles_dir" ansible-lint --profile basic "$roles_dir"

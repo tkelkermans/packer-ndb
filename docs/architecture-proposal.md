@@ -1,6 +1,8 @@
 # Architecture Proposal: Build Once, Certify Per Release
 
-Status: **proposal.** Stage 1 is implemented; stages 2 to 4 are not started.
+Status: **proposal.** Stages 1 and 2 are implemented; stages 3 and 4 are
+not started. The evidence below describes the project before stage 2, at commit
+`0f17177`; run its commands there.
 
 ## Summary
 
@@ -63,8 +65,8 @@ is therefore repeated work, not hidden drift.
 
 Across all three matrices, 238 rows (including metadata-only rows) reduce to
 148 catalog entries. Expanding those entries again reproduces every original
-row, with none added or missing. This was tested in a throwaway script;
-stage 2 turns it into a permanent test.
+row, with none added or missing. Stage 2 confirmed this when it replaced
+the matrices.
 
 ## Target design
 
@@ -148,6 +150,12 @@ No lab is needed, because the result can be compared with today's.
 
 *Done when:* the inputs for all 99 rows match the baseline, apart from file
 paths, and CI passes.
+
+*Result:* implemented. The dry-run output of `build.sh` for all 99 rows matched
+the baseline, apart from file paths. All 238 rows are unchanged, although NDB
+2.9 and 2.10 rows are now listed in a different order. The generated view in
+steps 3 and 4 was not needed, because the scripts moved to the catalog in the
+same change.
 
 ### Stage 3: build once
 

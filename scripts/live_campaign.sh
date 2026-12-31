@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=scripts/args.sh
 source "$ROOT_DIR/scripts/args.sh"
+# shellcheck source=scripts/catalog.sh
+source "$ROOT_DIR/scripts/catalog.sh"
 
 ENV_FILE="${NDB_ENV_FILE:-$ROOT_DIR/.env}"
 DRY_RUN=false
@@ -244,14 +246,14 @@ phase_rocky_mongo_smoke() {
 phase_ndb_211_smoke() {
   local rows_file
   rows_file=$(mktemp -t ndb-211-smoke.XXXXXX)
-  jq -r '
+  catalog_rows "$ROOT_DIR/ndb/catalog.json" 2.11 | jq -r '
     [.[] | select((.provisioning_role // "postgresql") != "metadata")]
     | group_by(.os_type)
     | .[]
     | .[0]
     | [.ndb_version, .db_type, .os_type, .os_version, (.db_version|tostring)]
     | @tsv
-  ' "$ROOT_DIR/ndb/2.11/matrix.json" >"$rows_file"
+  ' >"$rows_file"
 
   log "Phase 4: NDB 2.11 first buildable row per OS ($(wc -l <"$rows_file" | tr -d ' ') rows)"
   while IFS=$'\t' read -r ndb_version db_type os_type os_version db_version; do

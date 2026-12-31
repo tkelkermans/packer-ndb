@@ -1,6 +1,6 @@
 ---
-# Run per NDB version tree with the tree's roles path, matching CI:
-#   ANSIBLE_ROLES_PATH=ansible/<ver>/roles ansible-lint --profile basic ansible/<ver>
+# Run with the project roles path, matching CI:
+#   ANSIBLE_ROLES_PATH=ansible/roles ansible-lint --profile basic ansible
 profile: basic
 
 skip_list:

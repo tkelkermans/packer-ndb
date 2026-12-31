@@ -19,7 +19,7 @@ This repository builds Nutanix Database Service (NDB) gold images on Nutanix AHV
 
 The normal workflow is:
 
-- Choose one supported row from an NDB `matrix.json` file.
+- Choose one supported combination from the support catalog, `ndb/catalog.json`.
 - Resolve the matching operating-system source image from `images.json`.
 - Build a Prism image with Packer.
 - Optionally validate the temporary build VM before Packer saves the image.
@@ -154,10 +154,10 @@ This is the same production flow for one MongoDB row:
 
 ## Common Commands
 
-Validate every matrix file before you trust a new release edit:
+Validate the support catalog before you trust an edit:
 
 ```bash
-scripts/matrix_validate.sh ndb/*/matrix.json
+scripts/matrix_validate.sh
 ```
 
 Check Prism readiness and source-image readiness without starting Packer:
@@ -223,27 +223,29 @@ UBUNTU_2204_UUID="replace-with-ubuntu-22.04-image-uuid"
 After live matrix runs, audit manifest coverage against every buildable matrix row:
 
 ```bash
-scripts/live_coverage_audit.sh ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh
 ```
 
 The audit exits non-zero and lists missing rows until each buildable row has a manifest with `status=success`, in-guest validation `passed`, artifact validation `passed`, and validation VM cleanup `deleted`.
 
+Add `--include-ndb 2.11` (or a comma-separated list) to audit only some NDB versions.
+
 Add `--suggest-runs` when you want one copy-pasteable validated build command per missing row:
 
 ```bash
-scripts/live_coverage_audit.sh --suggest-runs ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh --suggest-runs
 ```
 
 If the missing rows should reuse staged Prism source images, pass the same source-image UUID map you use with `test.sh`. Matching rows will include `--source-image-uuid` in the suggested `build.sh` command:
 
 ```bash
-scripts/live_coverage_audit.sh --suggest-runs --source-image-uuid-map "rhel-9.6=${RHEL_96_UUID},rhel-9.7=${RHEL_97_UUID}" ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh --suggest-runs --source-image-uuid-map "rhel-9.6=${RHEL_96_UUID},rhel-9.7=${RHEL_97_UUID}"
 ```
 
 If the missing rows also need an enterprise customization profile, add the same profile to the suggestion command:
 
 ```bash
-scripts/live_coverage_audit.sh --suggest-runs --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid-map "rhel-9.6=${RHEL_96_UUID},rhel-9.7=${RHEL_97_UUID}" ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh --suggest-runs --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid-map "rhel-9.6=${RHEL_96_UUID},rhel-9.7=${RHEL_97_UUID}"
 ```
 
 `test.sh` skips RHEL rows unless you add `--allow-rhel`. Only add it after the licensed RHEL source image environment variables are set.
@@ -273,7 +275,7 @@ Show interactive prompts for buildable matrix rows:
 List available `db_type` values for one NDB version:
 
 ```bash
-jq -r '.[].db_type' ndb/2.10/matrix.json | sort -u
+jq -r '.[] | select(.ndb_versions | index("2.10")) | .db_type' ndb/catalog.json | sort -u
 ```
 
 Run the local shell self-tests:
@@ -287,7 +289,7 @@ Run the core offline verification checks before handing off changes:
 ```bash
 bash -n build.sh test.sh scripts/*.sh
 bash scripts/selftest.sh
-scripts/matrix_validate.sh ndb/*/matrix.json
+scripts/matrix_validate.sh
 packer fmt -check packer
 ```
 
@@ -295,7 +297,7 @@ packer fmt -check packer
 
 `build.sh` performs these steps in order:
 
-1. Reads your selected `ndb/<version>/matrix.json`.
+1. Reads the rows for your selected NDB version from `ndb/catalog.json`.
 2. Rejects combinations that are not currently buildable.
 3. Validates the matrix unless `SKIP_MATRIX_VALIDATION=true`.
 4. Resolves a source image from `images.json` or from `--source-image-uri` / `--source-image-name`.
@@ -827,9 +829,9 @@ If artifact validation succeeds but the validation VM cannot be deleted, the bui
 
 ## Release Onboarding
 
-NDB **2.11** is already scaffolded and reviewed under `ndb/2.11/` and
-`ansible/2.11/` (see `ndb/2.11/REVIEW.md`). When Nutanix publishes the next
-release, scaffold it from the latest supported tree:
+NDB 2.9, 2.10 and 2.11 are in the catalog (see `ndb/2.11/REVIEW.md` for the
+latest release review). When Nutanix publishes the next release, start from the
+latest supported one:
 
 ```bash
 scripts/release_scaffold.sh 2.12 --from 2.11
@@ -837,22 +839,22 @@ scripts/release_scaffold.sh 2.12 --from 2.11
 
 The scaffold:
 
-- Copies `ndb/2.11` to `ndb/2.12`.
-- Copies `ansible/2.11` to `ansible/2.12`.
-- Rewrites `ndb_version` values in the copied matrix.
-- Creates `ndb/2.12/REVIEW.md`.
-- Runs matrix validation and Ansible syntax checks.
+- Adds 2.12 to every entry in `ndb/catalog.json` that supports 2.11, and validates the result.
+- Creates `ndb/2.12/` with a `REVIEW.md` checklist and copies of the 2.11 notes, marked as unreviewed.
 
-This is only a starting point. You must still compare the copied matrix with the new release notes before building.
+This is only a starting point. Compare every entry that lists 2.12 with the new release notes before building:
 
-After editing the new matrix, run:
+- Remove 2.12 from entries the release does not support.
+- If 2.12 needs different values, remove it from the existing entry and add a separate one. Editing a shared entry changes the older releases too.
+- Add entries for combinations that are new in 2.12.
+
+Then validate the catalog:
 
 ```bash
-scripts/matrix_validate.sh ndb/2.12/matrix.json
-ANSIBLE_CONFIG=ansible/2.12/ansible.cfg ansible-playbook -i ansible/2.12/inventory/hosts ansible/2.12/playbooks/site.yml --syntax-check
+scripts/matrix_validate.sh
 ```
 
-Preview the scaffold without creating files:
+Preview the scaffold without changing anything:
 
 ```bash
 scripts/release_scaffold.sh 2.12 --from 2.11 --dry-run
@@ -1071,7 +1073,7 @@ Run the remaining RHEL live matrix with both validation stages and manifests:
 When the run finishes, audit the manifests against the full buildable matrix:
 
 ```bash
-scripts/live_coverage_audit.sh ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh
 ```
 
 The goal state is `Missing live rows: 0`. If rows still show as missing, rerun only those rows after resolving the recorded manifest error or Prism-side failure.
@@ -1141,6 +1143,7 @@ this README):
 |-- images.json
 |-- manifests/
 |-- ndb/
+|   |-- catalog.json            (support catalog: every image and the NDB versions it supports)
 |   |-- 2.9/
 |   |-- 2.10/
 |   `-- 2.11/
@@ -1153,6 +1156,7 @@ this README):
 |   |-- args.sh                 (sourced: CLI argument guards)
 |   |-- artifact_validate.sh
 |   |-- build_wizard.sh
+|   |-- catalog.sh              (sourced: support catalog reader)
 |   |-- campaign_estimate.sh     (wall-clock estimate from recorded manifests)
 |   |-- live_coverage_audit.sh
 |   |-- live_campaign.sh          (recommended live validation campaign)
@@ -1176,13 +1180,17 @@ this README):
 Planning status lives in `VALIDATION.md` and GitHub issues. Local scratchpads
 under `/tasks/` are gitignored and are not part of the committed tree.
 
-### Matrix Files
+### Support Catalog
 
-The matrix file is the support contract for one NDB version. Each buildable PostgreSQL row should include release-note qualification metadata:
+`ndb/catalog.json` is the support contract. Each entry describes one combination of database and operating system, and `ndb_versions` lists the NDB releases that support it. The scripts treat an entry as one row per NDB version, so an entry listing two versions gives two buildable rows.
+
+If a release needs different values, such as other HA component versions, it gets its own entry. `scripts/matrix_validate.sh` rejects two entries that cover the same combination for the same NDB version, and entries that differ only in `ndb_versions`.
+
+Each buildable PostgreSQL row should include release-note qualification metadata:
 
 ```json
 {
-  "ndb_version": "2.10",
+  "ndb_versions": ["2.10", "2.11"],
   "engine": "PostgreSQL Community Edition",
   "db_type": "pgsql",
   "os_type": "Rocky Linux",
@@ -1205,7 +1213,7 @@ For buildable PostgreSQL rows, an empty qualified extension list must be intenti
 
 ```json
 {
-  "ndb_version": "2.10",
+  "ndb_versions": ["2.10", "2.11"],
   "engine": "PostgreSQL Community Edition",
   "db_type": "pgsql",
   "os_type": "Rocky Linux",
@@ -1231,7 +1239,7 @@ Each buildable MongoDB row should include `mongodb_edition` and `deployment`:
 
 ```json
 {
-  "ndb_version": "2.10",
+  "ndb_versions": ["2.10", "2.11"],
   "engine": "MongoDB",
   "db_type": "mongodb",
   "os_type": "Rocky Linux",
@@ -1333,7 +1341,7 @@ checks.
 - Debian and Ubuntu PostgreSQL rows can pin the package patch level with `postgres_package_version_prefix`. When `postgres_package_use_archive` is `true`, the build adds the PGDG archive repository so older release-note-qualified packages remain installable after the main PGDG repository moves forward. Pinned rows install both the PostgreSQL server package and the matching `postgresql-client-<major>` package at that patch level, because NDB reads `pg_config` from the client package when it builds software profiles.
 - Validation checks both the installed PostgreSQL server binary and `pg_config` against the package pin when a row declares one. This catches release-note drift during build or saved-artifact validation instead of waiting for NDB provisioning to fail later.
 - PostgreSQL HA components from `ha_components` are installed and validated for NDB software profile readiness.
-- `ansible/2.10` applies the Ubuntu 24.04 rsyslog AppArmor workaround from the NDB 2.10 known issues.
+- The `common` role applies the Ubuntu 24.04 rsyslog AppArmor workaround from the NDB 2.10 known issues.
 
 ### Current MongoDB Coverage
 
@@ -1391,6 +1399,6 @@ If many extensions are selected, the suffix keeps the first few extension names 
 
 ### Multi-Engine Roadmap
 
-`ndb/2.10/matrix.json` also tracks Oracle, SQL Server, MySQL, MariaDB, and MongoDB combinations from the NDB 2.10 release notes. PostgreSQL and selected MongoDB rows are buildable today. Oracle, SQL Server, MySQL, MariaDB, and any unsupported MongoDB combinations remain metadata-only.
+`ndb/catalog.json` also tracks Oracle, SQL Server, MySQL, MariaDB, and MongoDB combinations from the NDB release notes. PostgreSQL and selected MongoDB rows are buildable today. Oracle, SQL Server, MySQL, MariaDB, and any unsupported MongoDB combinations remain metadata-only.
 
 To make another engine buildable, add matching Packer and Ansible roles, then change its matrix rows from `provisioning_role=metadata` to a real role such as `oracle` or `sqlserver`.

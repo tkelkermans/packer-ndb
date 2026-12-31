@@ -6,8 +6,11 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT_DIR/scripts/source_images.sh"
 # shellcheck source=scripts/args.sh
 source "$ROOT_DIR/scripts/args.sh"
+# shellcheck source=scripts/catalog.sh
+source "$ROOT_DIR/scripts/catalog.sh"
 MANIFEST_DIR="$ROOT_DIR/manifests"
-MATRIX_FILES=()
+CATALOG_FILE="$ROOT_DIR/ndb/catalog.json"
+INCLUDE_NDB=()
 SUGGEST_RUNS=false
 SOURCE_IMAGE_UUID_MAP_RAW=""
 CUSTOMIZATION_PROFILE=""
@@ -16,7 +19,7 @@ SOURCE_IMAGE_UUID_VALUES=()
 
 usage() {
   cat <<'EOF'
-Usage: scripts/live_coverage_audit.sh [--suggest-runs] [--customization-profile PROFILE] [--source-image-uuid-map MAP] [--manifest-dir DIR] [matrix.json ...]
+Usage: scripts/live_coverage_audit.sh [--suggest-runs] [--customization-profile PROFILE] [--source-image-uuid-map MAP] [--manifest-dir DIR] [--include-ndb LIST] [--catalog FILE]
 
 Audits buildable matrix rows against successful live build manifests.
 
@@ -26,12 +29,12 @@ A row is counted as covered only when a manifest records:
   validation.artifact == passed
   cleanup.artifact_validation_vm == deleted
 
-If no matrix files are provided, ndb/*/matrix.json is used.
-
 Options:
   --suggest-runs                 Print one validated build.sh command for each missing row.
   --customization-profile PROFILE
                                   Add --customization-profile to suggested commands.
+  --include-ndb LIST             Comma-separated NDB versions to audit (default: all).
+  --catalog FILE                 Support catalog to read (default: ndb/catalog.json).
   --source-image-uuid-map MAP    Add --source-image-uuid to suggested commands for matching image keys.
 EOF
 }
@@ -111,6 +114,16 @@ while [[ $# -gt 0 ]]; do
       CUSTOMIZATION_PROFILE=$2
       shift
       ;;
+    --catalog)
+      require_option_value "$1" "$#"
+      CATALOG_FILE=$2
+      shift
+      ;;
+    --include-ndb)
+      require_option_value "$1" "$#"
+      IFS=',' read -r -a INCLUDE_NDB <<<"$2"
+      shift
+      ;;
     --manifest-dir)
       require_option_value "$1" "$#"
       MANIFEST_DIR=$2
@@ -121,7 +134,9 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      MATRIX_FILES+=("$1")
+      echo "Error: unknown argument $1" >&2
+      usage >&2
+      exit 1
       ;;
   esac
   shift
@@ -129,23 +144,12 @@ done
 
 parse_source_image_uuid_map "$SOURCE_IMAGE_UUID_MAP_RAW"
 
-if [[ ${#MATRIX_FILES[@]} -eq 0 ]]; then
-  for matrix_file in "$ROOT_DIR"/ndb/*/matrix.json; do
-    [[ -f "$matrix_file" ]] || continue
-    MATRIX_FILES+=("$matrix_file")
-  done
-fi
-
-if [[ ${#MATRIX_FILES[@]} -eq 0 ]]; then
-  echo "Error: no matrix files found." >&2
+if [[ ! -f "$CATALOG_FILE" ]]; then
+  echo "Error: support catalog not found: $CATALOG_FILE" >&2
   exit 1
 fi
-
-for matrix_file in "${MATRIX_FILES[@]}"; do
-  if [[ ! -f "$matrix_file" ]]; then
-    echo "Error: matrix file not found: $matrix_file" >&2
-    exit 1
-  fi
+for ndb_version in ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"}; do
+  catalog_require_version "$CATALOG_FILE" "$ndb_version" || exit 1
 done
 
 TMPDIR=$(mktemp -d)
@@ -159,14 +163,14 @@ MISSING_ROWS="$TMPDIR/missing.tsv"
 # Coverage keys include MongoDB edition and deployment so a community
 # manifest cannot cover a row later requalified as enterprise (or with a
 # different deployment set). Manifests carry these in .matrix_row.
-jq -s -r '
-  .[][]
+catalog_rows "$CATALOG_FILE" ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"} | jq -r '
+  .[]
   | select((.provisioning_role // "") == "postgresql" or (.provisioning_role // "") == "mongodb")
   | [.ndb_version, .db_type, .os_type, .os_version, .db_version,
      (.mongodb_edition // ""),
      ((.deployment // []) | map(tostring) | sort | join("+"))]
   | @tsv
-' "${MATRIX_FILES[@]}" | sort -u > "$EXPECTED_ROWS"
+' | sort -u > "$EXPECTED_ROWS"
 
 MANIFEST_FILES=()
 if [[ -d "$MANIFEST_DIR" ]]; then

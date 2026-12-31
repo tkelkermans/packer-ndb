@@ -1,6 +1,6 @@
 # Nutanix Database Service 2.11 - PostgreSQL Compatibility Notes
 
-This file is a curated extract from the Nutanix Database Service 2.11 release notes for maintaining `ndb/2.11/matrix.json`. The release notes remain the source of truth.
+This file is a curated extract from the Nutanix Database Service 2.11 release notes for maintaining the 2.11 entries in `ndb/catalog.json`. The release notes remain the source of truth.
 
 ## Community Edition highlights
 

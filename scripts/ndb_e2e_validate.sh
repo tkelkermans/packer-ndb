@@ -11,6 +11,8 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT_DIR/scripts/prism.sh"
 # shellcheck source=scripts/args.sh
 source "$ROOT_DIR/scripts/args.sh"
+# shellcheck source=scripts/catalog.sh
+source "$ROOT_DIR/scripts/catalog.sh"
 # shellcheck source=scripts/vm_lifecycle.sh
 source "$ROOT_DIR/scripts/vm_lifecycle.sh"
 
@@ -232,16 +234,16 @@ short_row_key() {
 }
 
 expected_target_count() {
-  jq -s -r '
+  catalog_rows "$ROOT_DIR/ndb/catalog.json" | jq -r '
     [
-      .[][]
+      .[]
       | select(
           (.db_type == "pgsql" and .provisioning_role == "postgresql")
           or
           (.db_type == "mongodb" and .provisioning_role == "mongodb")
         )
     ] | length
-  ' "$ROOT_DIR"/ndb/*/matrix.json
+  '
 }
 
 generate_targets() {
@@ -290,7 +292,7 @@ generate_targets() {
       ]
     | map(tostring)
     | join("|")
-  ' "$ROOT_DIR"/ndb/*/matrix.json ${manifest_files[@]+"${manifest_files[@]}"} | sort > "$TARGETS_FILE"
+  ' <(catalog_rows "$ROOT_DIR/ndb/catalog.json") ${manifest_files[@]+"${manifest_files[@]}"} | sort > "$TARGETS_FILE"
 }
 
 api_url() {

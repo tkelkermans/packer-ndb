@@ -16,6 +16,8 @@ MANIFEST_HELPER="${SCRIPT_DIR}/scripts/manifest.sh"
 source "${SCRIPT_DIR}/scripts/source_images.sh"
 # shellcheck source=scripts/args.sh
 source "${SCRIPT_DIR}/scripts/args.sh"
+# shellcheck source=scripts/catalog.sh
+source "${SCRIPT_DIR}/scripts/catalog.sh"
 # shellcheck source=scripts/postgres_extensions.sh
 source "${SCRIPT_DIR}/scripts/postgres_extensions.sh"
 
@@ -212,9 +214,9 @@ Options:
   --retain-failed-builder   Keep a failed Packer builder VM for troubleshooting without enabling PACKER_LOG
   --ndb-version VERSION     NDB version to build
   --db-type TYPE            Database type to build
-  --os NAME                 Operating system name from matrix.json
-  --os-version VERSION      Operating system version from matrix.json
-  --db-version VERSION      Database version from matrix.json
+  --os NAME                 Operating system name from the support catalog
+  --os-version VERSION      Operating system version from the support catalog
+  --db-version VERSION      Database version from the support catalog
   --extensions LIST         PostgreSQL extensions to install: none, all-qualified, or comma-separated names
   --source-image-uri URI    Override images.json with an explicit source image URI or local file path
   --source-image-name NAME  Override images.json with the name of an image that already exists in Prism
@@ -267,12 +269,12 @@ function ensure_file_exists() {
   fi
 }
 
-function validate_matrix_file() {
-  local matrix_file=$1
+function validate_catalog() {
+  local catalog=$1
   if [[ "${SKIP_MATRIX_VALIDATION:-false}" == "true" ]]; then
     return
   fi
-  "${SCRIPT_DIR}/scripts/matrix_validate.sh" "$matrix_file"
+  "${SCRIPT_DIR}/scripts/matrix_validate.sh" "$catalog"
 }
 
 function normalize_image_key_part() {
@@ -452,7 +454,7 @@ function customization_profile_extra_role_paths() {
       delegate_to: localhost
 YAML
 
-  ANSIBLE_CONFIG="${SCRIPT_DIR}/ansible/${NDB_VERSION}/ansible.cfg" \
+  ANSIBLE_CONFIG="${SCRIPT_DIR}/ansible/ansible.cfg" \
   ansible-playbook \
     -i localhost, \
     -c local \
@@ -476,7 +478,7 @@ function customization_roles_path_env() {
   fi
 
   role_paths=(
-    "${SCRIPT_DIR}/ansible/${NDB_VERSION}/roles"
+    "${SCRIPT_DIR}/ansible/roles"
     "${SCRIPT_DIR}/customizations/examples/internal-ca/roles"
     "${SCRIPT_DIR}/customizations/examples/monitoring-agent/roles"
     "${SCRIPT_DIR}/customizations/examples/os-hardening/roles"
@@ -592,14 +594,14 @@ function run_customization_preflight() {
     return 0
   fi
 
-  preflight_playbook="${SCRIPT_DIR}/ansible/${NDB_VERSION}/playbooks/customization_preflight.yml"
+  preflight_playbook="${SCRIPT_DIR}/ansible/playbooks/customization_preflight.yml"
   profile_file_path=$(customization_profile_abs_path)
   roles_path="${ANSIBLE_ROLES_PATH_ENV#ANSIBLE_ROLES_PATH=}"
   CUSTOMIZATION_SUMMARY_FILE=$(mktemp -t ndb-customization-summary.XXXXXX.json)
   TEMP_FILES+=("$CUSTOMIZATION_SUMMARY_FILE")
 
   ANSIBLE_ROLES_PATH="$roles_path" \
-  ANSIBLE_CONFIG="${SCRIPT_DIR}/ansible/${NDB_VERSION}/ansible.cfg" \
+  ANSIBLE_CONFIG="${SCRIPT_DIR}/ansible/ansible.cfg" \
   ansible-playbook \
     -i localhost, \
     -c local \
@@ -713,7 +715,7 @@ Selection:
   PostgreSQL archive repo for pin: $( [[ "$POSTGRES_PACKAGE_USE_ARCHIVE" == "true" ]] && echo "yes" || echo "no" )
 
 Resolved files:
-  Matrix file: ${MATRIX_FILE}
+  Support catalog: ${CATALOG_FILE}
   Ansible playbook: ${ANSIBLE_SITE_PLAYBOOK}
   Ansible config: ${ANSIBLE_CFG_PATH}
   SSH public key: ${PUBLIC_KEY_PATH} ($( [[ -f "$PUBLIC_KEY_PATH" ]] && echo "present" || echo "missing" ))
@@ -989,6 +991,10 @@ if [[ "$DRY_RUN" != "true" && "$PREFLIGHT_ONLY" != "true" ]]; then
   ensure_file_exists "$PUBLIC_KEY_PATH"
 fi
 
+CATALOG_FILE="ndb/catalog.json"
+ensure_file_exists "$CATALOG_FILE"
+validate_catalog "$CATALOG_FILE"
+
 if [[ "$MODE" == "ci" ]]; then
   if [[ -z "$NDB_VERSION" || -z "$OS_TYPE" || -z "$OS_VERSION" || -z "$DB_VERSION" || -z "$DB_TYPE" ]]; then
     echo "Error: --ci mode requires --ndb-version, --db-type, --os, --os-version, and --db-version." >&2
@@ -998,33 +1004,29 @@ else
   NDB_VERSIONS=()
   while IFS= read -r line; do
     NDB_VERSIONS+=("$line")
-  done < <(find ndb -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort)
+  done < <(catalog_versions "$CATALOG_FILE")
 
   if [[ -z "$NDB_VERSION" ]]; then
     NDB_VERSION=$(select_from_list "NDB Version" "${NDB_VERSIONS[@]}")
   fi
 fi
 
-ANSIBLE_SITE_PLAYBOOK="ansible/${NDB_VERSION}/playbooks/site.yml"
+ANSIBLE_SITE_PLAYBOOK="ansible/playbooks/site.yml"
 ensure_file_exists "$ANSIBLE_SITE_PLAYBOOK"
-ANSIBLE_CFG_PATH="ansible/${NDB_VERSION}/ansible.cfg"
+ANSIBLE_CFG_PATH="ansible/ansible.cfg"
 ensure_file_exists "$ANSIBLE_CFG_PATH"
 ANSIBLE_CONFIG_PATH="ANSIBLE_CONFIG=${ANSIBLE_CFG_PATH}"
 ANSIBLE_ROLES_PATH_ENV=$(customization_roles_path_env)
 
-MATRIX_FILE="ndb/${NDB_VERSION}/matrix.json"
-if [[ ! -f "$MATRIX_FILE" ]]; then
-  echo "Error: matrix.json not found for NDB version ${NDB_VERSION}. Please create it manually." >&2
-  exit 1
-fi
-validate_matrix_file "$MATRIX_FILE"
+catalog_require_version "$CATALOG_FILE" "$NDB_VERSION" || exit 1
+MATRIX_ROWS=$(catalog_rows "$CATALOG_FILE" "$NDB_VERSION")
 
 if [[ "$MODE" != "ci" ]]; then
   if [[ -z "$DB_TYPE" ]]; then
     DB_TYPES=()
     while IFS= read -r line; do
       DB_TYPES+=("$line")
-    done < <(jq -r '.[] | select((.provisioning_role // "postgresql") != "metadata") | .db_type' "$MATRIX_FILE" | sort -u)
+    done < <(jq -r '.[] | select((.provisioning_role // "postgresql") != "metadata") | .db_type' <<<"$MATRIX_ROWS" | sort -u)
     DB_TYPE=$(select_from_list "Database Type" "${DB_TYPES[@]}")
   fi
 
@@ -1032,7 +1034,7 @@ if [[ "$MODE" != "ci" ]]; then
     OS_TYPES=()
     while IFS= read -r line; do
       OS_TYPES+=("$line")
-    done < <(jq -r --arg type "$DB_TYPE" '.[] | select(.db_type == $type and (.provisioning_role // "postgresql") != "metadata") | .os_type' "$MATRIX_FILE" | sort -u)
+    done < <(jq -r --arg type "$DB_TYPE" '.[] | select(.db_type == $type and (.provisioning_role // "postgresql") != "metadata") | .os_type' <<<"$MATRIX_ROWS" | sort -u)
     OS_TYPE=$(select_from_list "OS" "${OS_TYPES[@]}")
   fi
 
@@ -1040,7 +1042,7 @@ if [[ "$MODE" != "ci" ]]; then
     OS_VERSIONS=()
     while IFS= read -r line; do
       OS_VERSIONS+=("$line")
-    done < <(jq -r --arg type "$DB_TYPE" --arg os "$OS_TYPE" '.[] | select(.db_type == $type and .os_type == $os and (.provisioning_role // "postgresql") != "metadata") | .os_version' "$MATRIX_FILE" | sort -u)
+    done < <(jq -r --arg type "$DB_TYPE" --arg os "$OS_TYPE" '.[] | select(.db_type == $type and .os_type == $os and (.provisioning_role // "postgresql") != "metadata") | .os_version' <<<"$MATRIX_ROWS" | sort -u)
     OS_VERSION=$(select_from_list "OS Version" "${OS_VERSIONS[@]}")
   fi
 
@@ -1048,17 +1050,17 @@ if [[ "$MODE" != "ci" ]]; then
     DB_VERSIONS=()
     while IFS= read -r line; do
       DB_VERSIONS+=("$line")
-    done < <(jq -r --arg type "$DB_TYPE" --arg os "$OS_TYPE" --arg os_ver "$OS_VERSION" '.[] | select(.db_type == $type and .os_type == $os and .os_version == $os_ver and (.provisioning_role // "postgresql") != "metadata") | .db_version' "$MATRIX_FILE" | sort -u)
+    done < <(jq -r --arg type "$DB_TYPE" --arg os "$OS_TYPE" --arg os_ver "$OS_VERSION" '.[] | select(.db_type == $type and .os_type == $os and .os_version == $os_ver and (.provisioning_role // "postgresql") != "metadata") | .db_version' <<<"$MATRIX_ROWS" | sort -u)
     DB_VERSION=$(select_from_list "DB Version" "${DB_VERSIONS[@]}")
   fi
 fi
 
 CONFIG=$(jq -ce --arg db_type "$DB_TYPE" --arg os "$OS_TYPE" --arg os_ver "$OS_VERSION" --arg db_ver "$DB_VERSION" \
   'first(.[] | select(.db_type == $db_type and .os_type == $os and .os_version == $os_ver and .db_version == $db_ver))' \
-  "$MATRIX_FILE") || CONFIG=""
+  <<<"$MATRIX_ROWS") || CONFIG=""
 
 if [[ -z "$CONFIG" ]]; then
-  echo "Error: No matching configuration found in matrix.json for the specified parameters." >&2
+  echo "Error: No matching configuration found in ${CATALOG_FILE} for the specified parameters." >&2
   exit 1
 fi
 

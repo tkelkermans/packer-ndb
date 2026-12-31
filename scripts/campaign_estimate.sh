@@ -11,24 +11,27 @@ set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=scripts/args.sh
 source "$ROOT_DIR/scripts/args.sh"
+# shellcheck source=scripts/catalog.sh
+source "$ROOT_DIR/scripts/catalog.sh"
 
 MANIFEST_DIR="$ROOT_DIR/manifests"
 MAX_PARALLEL=1
 ALLOW_RHEL=false
 OUTPUT_JSON=false
-MATRIX_FILES=()
+CATALOG_FILE="$ROOT_DIR/ndb/catalog.json"
+INCLUDE_NDB=()
 
 usage() {
   cat <<'EOF'
-Usage: scripts/campaign_estimate.sh [options] [matrix.json ...]
+Usage: scripts/campaign_estimate.sh [options]
 
 Aggregates recorded build durations from manifests and estimates the wall-clock
 cost of building the selected matrix rows. Offline; no lab access needed.
 
-Matrix files default to ndb/*/matrix.json.
-
 Options:
   --manifests DIR    Directory of build manifests (default: manifests/)
+  --include-ndb LIST Comma-separated NDB versions to include (default: all)
+  --catalog FILE     Support catalog to read (default: ndb/catalog.json)
   --max-parallel N   Concurrency to model (default: 1)
   --allow-rhel       Include RHEL rows (excluded by default, as in test.sh)
   --json             Emit machine-readable JSON instead of a report
@@ -46,6 +49,16 @@ while [[ $# -gt 0 ]]; do
       MANIFEST_DIR=$2
       shift
       ;;
+    --catalog)
+      require_option_value "$1" "$#"
+      CATALOG_FILE=$2
+      shift
+      ;;
+    --include-ndb)
+      require_option_value "$1" "$#"
+      IFS=',' read -r -a INCLUDE_NDB <<<"$2"
+      shift
+      ;;
     --max-parallel)
       require_option_value "$1" "$#"
       MAX_PARALLEL=$2
@@ -61,13 +74,10 @@ while [[ $# -gt 0 ]]; do
       usage
       exit 0
       ;;
-    -*)
-      echo "Error: unknown option $1" >&2
+    *)
+      echo "Error: unknown argument $1" >&2
       usage >&2
       exit 1
-      ;;
-    *)
-      MATRIX_FILES+=("$1")
       ;;
   esac
   shift
@@ -83,20 +93,12 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-if (( ${#MATRIX_FILES[@]} == 0 )); then
-  # An unmatched glob stays literal, so check the first entry really exists.
-  MATRIX_FILES=("$ROOT_DIR"/ndb/*/matrix.json)
-  if (( ${#MATRIX_FILES[@]} == 0 )) || [[ ! -e "${MATRIX_FILES[0]}" ]]; then
-    echo "Error: no matrix files found under ndb/." >&2
-    exit 1
-  fi
+if [[ ! -f "$CATALOG_FILE" ]]; then
+  echo "Error: support catalog not found: $CATALOG_FILE" >&2
+  exit 1
 fi
-
-for matrix_file in "${MATRIX_FILES[@]}"; do
-  if [[ ! -f "$matrix_file" ]]; then
-    echo "Error: matrix file not found: $matrix_file" >&2
-    exit 1
-  fi
+for ndb_version in ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"}; do
+  catalog_require_version "$CATALOG_FILE" "$ndb_version" || exit 1
 done
 
 MANIFEST_FILES=()
@@ -145,8 +147,8 @@ EOF
   exit 1
 fi
 
-SELECTED_JSON=$(jq -s --argjson allow_rhel "$([[ "$ALLOW_RHEL" == "true" ]] && echo true || echo false)" '
-  [ .[][]
+SELECTED_JSON=$(catalog_rows "$CATALOG_FILE" ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"} | jq --argjson allow_rhel "$([[ "$ALLOW_RHEL" == "true" ]] && echo true || echo false)" '
+  [ .[]
     | select((.provisioning_role // "postgresql") != "metadata")
     | select($allow_rhel or ((.os_type // "") | test("RHEL|Red Hat") | not))
     | {
@@ -155,7 +157,7 @@ SELECTED_JSON=$(jq -s --argjson allow_rhel "$([[ "$ALLOW_RHEL" == "true" ]] && e
         db_type: (.db_type // "unknown"),
         key: ((.os_type // "unknown") + "|" + (.db_type // "unknown"))
       }
-  ]' "${MATRIX_FILES[@]}")
+  ]')
 
 REPORT_JSON=$(jq -n \
   --argjson observed "$OBSERVED_JSON" \

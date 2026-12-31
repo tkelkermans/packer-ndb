@@ -28,12 +28,12 @@ fields whose names include `password`, `secret`, `key`, or `token`.
 ```bash
 bash -n build.sh test.sh scripts/*.sh scripts/selftests/*.sh
 printf '%s\n' build.sh test.sh scripts/*.sh scripts/selftests/*.sh | xargs -n1 shellcheck -S warning
-jq empty images.json ndb/*/matrix.json
-scripts/matrix_validate.sh ndb/*/matrix.json
+jq empty images.json ndb/catalog.json
+scripts/matrix_validate.sh
 bash scripts/selftest.sh            # supports --filter REGEX
 packer fmt -check packer/
-for v in ansible/*/; do ANSIBLE_ROLES_PATH="${v}roles" ansible-playbook --syntax-check "${v}playbooks/site.yml"; done
-for v in ansible/*/; do ANSIBLE_ROLES_PATH="${v}roles" ansible-lint --profile basic "$v"; done
+ANSIBLE_ROLES_PATH=ansible/roles ansible-playbook --syntax-check ansible/playbooks/site.yml
+ANSIBLE_ROLES_PATH=ansible/roles ansible-lint --profile basic ansible
 for roles_dir in customizations/examples/*/roles; do ANSIBLE_ROLES_PATH="$roles_dir" ansible-lint --profile basic "$roles_dir"; done
 git diff --check
 ```
@@ -44,11 +44,13 @@ its variable analysis (false SC2178/SC2128).
 
 ## Ground rules
 
-- `ndb/<ver>/matrix.json` is the single source of truth; it mirrors the NDB
+- `ndb/catalog.json` is the single source of truth; it mirrors the NDB
   release notes. Never qualify a version the vendor release notes do not.
-- Ansible changes land **identically** in every `ansible/<ver>/` tree; the
-  selftest drift gate enforces byte-lockstep outside a small allowlist.
-  New NDB versions come from `scripts/release_scaffold.sh`, never hand-copies.
+- One catalog entry can serve several NDB releases. If a change applies to
+  only one of them, give that release its own entry.
+- There is one Ansible tree, shared by every NDB release. Roles must not read
+  `ndb_version`; the selftests enforce this. Add new releases with
+  `scripts/release_scaffold.sh`.
 - Images must not boot with the packaged database service enabled or its
   port bound — NDB owns the runtime. `image_prepare` enforces this at
   capture; do not weaken it.

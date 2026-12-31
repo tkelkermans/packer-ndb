@@ -9,6 +9,8 @@ cd "$SCRIPT_DIR"
 source "${SCRIPT_DIR}/scripts/postgres_extensions.sh"
 # shellcheck source=scripts/args.sh
 source "${SCRIPT_DIR}/scripts/args.sh"
+# shellcheck source=scripts/catalog.sh
+source "${SCRIPT_DIR}/scripts/catalog.sh"
 # shellcheck source=scripts/source_images.sh
 source "${SCRIPT_DIR}/scripts/source_images.sh"
 
@@ -236,16 +238,23 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 1
 fi
 
-# An unmatched glob stays literal, so the array is never empty; check the
-# first entry actually exists instead of testing the array length.
-MATRIX_FILES=("${SCRIPT_DIR}"/ndb/*/matrix.json)
-if (( ${#MATRIX_FILES[@]} == 0 )) || [[ ! -e "${MATRIX_FILES[0]}" ]]; then
-  echo "Error: No matrix files found under ndb/." >&2
+CATALOG_FILE="${SCRIPT_DIR}/ndb/catalog.json"
+if [[ ! -f "$CATALOG_FILE" ]]; then
+  echo "Error: Support catalog not found: ${CATALOG_FILE}" >&2
   exit 1
 fi
 
 if [[ "${SKIP_MATRIX_VALIDATION:-false}" != "true" ]]; then
-  "${SCRIPT_DIR}/scripts/matrix_validate.sh" "${MATRIX_FILES[@]}"
+  "${SCRIPT_DIR}/scripts/matrix_validate.sh" "$CATALOG_FILE"
+fi
+
+CATALOG_VERSIONS=()
+while IFS= read -r ndb_version; do
+  CATALOG_VERSIONS+=("$ndb_version")
+done < <(catalog_versions "$CATALOG_FILE")
+if (( ${#CATALOG_VERSIONS[@]} == 0 )); then
+  echo "Error: ${CATALOG_FILE} lists no NDB versions." >&2
+  exit 1
 fi
 
 declare -a ACTIVE_PIDS=()
@@ -426,9 +435,8 @@ function ndb_allowed() {
   return 0
 }
 
-for matrix_file in "${MATRIX_FILES[@]}"; do
-  ndb_version=$(basename "$(dirname "$matrix_file")")
-  if [[ -n "$ndb_version" ]] && ! ndb_allowed "$ndb_version"; then
+for ndb_version in "${CATALOG_VERSIONS[@]}"; do
+  if ! ndb_allowed "$ndb_version"; then
     echo "--- Skipping NDB version ${ndb_version} (not selected) ---"
     continue
   fi
@@ -500,7 +508,7 @@ for matrix_file in "${MATRIX_FILES[@]}"; do
     ACTIVE_PIDS+=($!)
     BUILD_LABELS[$!]="NDB ${ndb_version} ${db_type} ${db_version} on ${os_type} ${os_version}"
     throttle
-  done < <(jq -c '.[]' "$matrix_file")
+  done < <(catalog_rows "$CATALOG_FILE" "$ndb_version" | jq -c '.[]')
 
   if (( TEST_FAILURES > 0 )) && [[ "$CONTINUE_ON_ERROR" != "true" ]]; then
     break

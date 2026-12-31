@@ -8,17 +8,18 @@ run_test_harness_tests() {
   trap 'rm -rf "$tmpdir"' RETURN
   marker="$tmpdir/second-build-finished"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -27,7 +28,7 @@ run_test_harness_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -76,17 +77,18 @@ run_test_harness_extensions_only_tests() {
   build_log="$tmpdir/builds.log"
   harness_stderr="$tmpdir/test-harness.err"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -96,7 +98,7 @@ run_test_harness_extensions_only_tests() {
     "qualified_extensions": ["pg_stat_statements"]
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -146,17 +148,18 @@ run_test_harness_build_stdin_isolation_tests() {
   trap 'rm -rf "$tmpdir"' RETURN
   build_log="$tmpdir/builds.log"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -166,7 +169,7 @@ run_test_harness_build_stdin_isolation_tests() {
     "qualified_extensions": ["pg_stat_statements"]
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -210,17 +213,18 @@ run_test_harness_continue_on_error_tests() {
   trap 'rm -rf "$tmpdir"' RETURN
   build_log="$tmpdir/builds.log"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -230,7 +234,7 @@ run_test_harness_continue_on_error_tests() {
     "qualified_extensions": ["pg_stat_statements"]
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -278,17 +282,18 @@ run_test_harness_source_image_uuid_map_tests() {
   trap 'rm -rf "$tmpdir"' RETURN
   build_log="$tmpdir/builds.log"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "MongoDB",
     "db_type": "mongodb",
     "os_type": "Rocky Linux",
@@ -299,7 +304,7 @@ run_test_harness_source_image_uuid_map_tests() {
     "deployment": ["single-instance"]
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "MongoDB",
     "db_type": "mongodb",
     "os_type": "Ubuntu Linux",
@@ -348,17 +353,18 @@ run_test_harness_preflight_tests() {
   trap 'rm -rf "$tmpdir"' RETURN
   build_log="$tmpdir/builds.log"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -367,7 +373,7 @@ run_test_harness_preflight_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Ubuntu Linux",
@@ -413,17 +419,18 @@ run_test_harness_customization_profile_tests() {
   trap 'rm -rf "$tmpdir"' RETURN
   build_log="$tmpdir/builds.log"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Red Hat Enterprise Linux (RHEL)",
@@ -432,7 +439,7 @@ run_test_harness_customization_profile_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Red Hat Enterprise Linux (RHEL)",
@@ -480,17 +487,18 @@ run_test_harness_filter_tests() {
   build_log="$tmpdir/builds.log"
   harness_out="$tmpdir/harness.out"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -499,7 +507,7 @@ run_test_harness_filter_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Ubuntu Linux",
@@ -508,7 +516,7 @@ run_test_harness_filter_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Red Hat Enterprise Linux (RHEL)",
@@ -517,7 +525,7 @@ run_test_harness_filter_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "MongoDB",
     "db_type": "mongodb",
     "os_type": "Rocky Linux",
@@ -623,17 +631,18 @@ run_test_harness_parallel_scheduling_tests() {
   slow_marker="$tmpdir/slow-build-finished"
   probe_marker="$tmpdir/probe-started-before-slow-finished"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -642,7 +651,7 @@ run_test_harness_parallel_scheduling_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -651,7 +660,7 @@ run_test_harness_parallel_scheduling_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -719,17 +728,18 @@ run_test_harness_fifo_fallback_tests() {
   trap 'rm -rf "$tmpdir"' RETURN
   build_log="$tmpdir/builds.log"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts"
   cp "$ROOT_DIR/test.sh" "$tmpdir/test.sh"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/args.sh" "$tmpdir/scripts/args.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -738,7 +748,7 @@ run_test_harness_fifo_fallback_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -747,7 +757,7 @@ run_test_harness_fifo_fallback_tests() {
     "provisioning_role": "postgresql"
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",

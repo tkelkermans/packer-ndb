@@ -50,8 +50,8 @@ Static gates (offline, run before claiming any change works):
 ```bash
 bash -n build.sh test.sh scripts/*.sh scripts/selftests/*.sh
 bash scripts/selftest.sh              # supports --filter REGEX
-scripts/matrix_validate.sh ndb/*/matrix.json
-for v in ansible/*/; do ANSIBLE_ROLES_PATH="${v}roles" ansible-lint --profile basic "$v"; done
+scripts/matrix_validate.sh
+ANSIBLE_ROLES_PATH=ansible/roles ansible-lint --profile basic ansible
 for roles_dir in customizations/examples/*/roles; do ANSIBLE_ROLES_PATH="$roles_dir" ansible-lint --profile basic "$roles_dir"; done
 git diff --check
 ```
@@ -67,20 +67,20 @@ op run --env-file=.env -- scripts/ndb_e2e_validate.sh --preflight-images   # Pri
 Coverage + release onboarding:
 
 ```bash
-scripts/live_coverage_audit.sh --suggest-runs ndb/2.9/matrix.json ndb/2.10/matrix.json ndb/2.11/matrix.json
+scripts/live_coverage_audit.sh --suggest-runs
 scripts/release_scaffold.sh 2.12 --from 2.11   # then human-review against new release notes
 ```
 
-Other scripts: `campaign_estimate.sh` (offline wall-clock estimate for a matrix run, from recorded manifest durations; refuses when no manifest records a completed build), `artifact_validate.sh` (boots disposable VM from saved image — live), `source_image_ssh_probe.sh` (proves cloud-init SSH works on a source image — live), `prism_image_activate.sh` (adds cluster placement — live, dry-run by default), `rhel_readiness.sh` (RHEL env check), `manifest.sh` / `prism.sh` / `source_images.sh` / `postgres_extensions.sh` / `args.sh` / `vm_lifecycle.sh` (sourced libraries), `scripts/selftests/*.sh` (selftest suites).
+Other scripts: `campaign_estimate.sh` (offline wall-clock estimate for a matrix run, from recorded manifest durations; refuses when no manifest records a completed build), `artifact_validate.sh` (boots disposable VM from saved image — live), `source_image_ssh_probe.sh` (proves cloud-init SSH works on a source image — live), `prism_image_activate.sh` (adds cluster placement — live, dry-run by default), `rhel_readiness.sh` (RHEL env check), `manifest.sh` / `prism.sh` / `source_images.sh` / `postgres_extensions.sh` / `args.sh` / `catalog.sh` / `vm_lifecycle.sh` (sourced libraries), `scripts/selftests/*.sh` (selftest suites).
 
 ## Architecture
 
-Data-driven pipeline; the support matrix is the single source of truth:
+Data-driven pipeline; the support catalog is the single source of truth:
 
 ```
-ndb/<ver>/matrix.json row  →  build.sh (selection + ansible-vars JSON in /tmp)
+ndb/catalog.json entry  →  build.sh (selection + ansible-vars JSON in /tmp)
   →  packer build packer/database.pkr.hcl (Nutanix plugin; cloud-init from packer/http/)
-  →  ansible/<ver>/playbooks/site.yml roles:
+  →  ansible/playbooks/site.yml roles:
        rhel_subscription → [pre_common hook] → common → [post_common hook]
        → postgresql|mongodb → validate_postgres|validate_mongodb
        → [post_database hook] → [validate hook] → image_prepare
@@ -88,8 +88,8 @@ ndb/<ver>/matrix.json row  →  build.sh (selection + ansible-vars JSON in /tmp)
   →  manifests/<image_name>.json (git-ignored; source of truth for what was built)
 ```
 
-- **Matrix rows** (`ndb/2.9/matrix.json`, `ndb/2.10/matrix.json`, `ndb/2.11/matrix.json`): keyed by `db_type` + `os_type` + `os_version` + `db_version`. `ha_components` (Patroni/etcd/HAProxy/Keepalived versions) is an **install list, not documentation** — components are installed, validated, and reflected in the image name (`-ha` suffix) because NDB profile creation checks HA binaries even for single-instance databases. PostgreSQL rows carry `qualified_extensions` (empty requires `qualified_extensions_empty_reason`) and optional `postgres_package_version_prefix` patch pin (Debian/Ubuntu only — RHEL-family is never patch-pinned). MongoDB rows carry `mongodb_edition` and `deployment`.
-- **NDB versions** are parallel trees (`ndb/<ver>/` + `ansible/<ver>/`), structurally identical; new versions are scaffolded with `release_scaffold.sh`, never hand-copied.
+- **Support catalog** (`ndb/catalog.json`): one entry per image, with `ndb_versions` listing the NDB releases that support it. `scripts/catalog.sh` expands entries into rows with a single `ndb_version`. Within a version, rows are keyed by `db_type` + `os_type` + `os_version` + `db_version`. `ha_components` (Patroni/etcd/HAProxy/Keepalived versions) is an **install list, not documentation** — components are installed, validated, and reflected in the image name (`-ha` suffix) because NDB profile creation checks HA binaries even for single-instance databases. PostgreSQL rows carry `qualified_extensions` (empty requires `qualified_extensions_empty_reason`) and optional `postgres_package_version_prefix` patch pin (Debian/Ubuntu only — RHEL-family is never patch-pinned). MongoDB rows carry `mongodb_edition` and `deployment`.
+- **NDB versions** share one Ansible tree (`ansible/`). The NDB version must never affect image content: no Ansible file may read `ndb_version` (a selftest enforces this). A release that needs different values gets its own catalog entry; editing a shared entry changes every release it lists. `release_scaffold.sh` adds a new version. `ndb/<ver>/` holds release notes and reviews only.
 - **Source images** resolve via `images.json` (URL, or `env_var` indirection for licensed RHEL: `NDB_RHEL_9_6_IMAGE_URI`/`NDB_RHEL_9_7_IMAGE_URI`/`NDB_RHEL_9_8_IMAGE_URI`/`NDB_RHEL_10_IMAGE_URI`), overridable by UUID/name/URI flags. Public URLs rot: HEAD-check before trusting or editing `images.json` — Prism `ImageCreate ... 404` means bad source URL, not an Ansible problem.
 - **Customization profiles** (`customizations/profiles/*.yml`; secrets-bearing ones in git-ignored `customizations/local/`) inject extra Ansible roles at the four hook phases above.
 - **Image naming**: `ndb-<ndb>-<db_type>-<dbver>-<os>-<osver>[-ha][-pgX-Y][-ext-...]-<timestamp>`.
