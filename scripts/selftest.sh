@@ -9,6 +9,8 @@ exec </dev/null
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=scripts/args.sh
 source "$ROOT_DIR/scripts/args.sh"
+# shellcheck source=scripts/catalog.sh
+source "$ROOT_DIR/scripts/catalog.sh"
 
 SELFTEST_ANSIBLE_LOCAL_TEMP=""
 if [[ -z "${ANSIBLE_LOCAL_TEMP:-}" ]]; then
@@ -36,16 +38,6 @@ fail() {
 pass() {
   printf 'PASS: %s\n' "$*"
   SELFTEST_PASS_COUNT=$((SELFTEST_PASS_COUNT + 1))
-}
-
-# Every NDB version tree present in the repo. Suites iterate this instead of a
-# hardcoded list so a newly scaffolded release is covered automatically.
-selftest_ndb_versions() {
-  local dir
-  for dir in "$ROOT_DIR"/ansible/*/; do
-    [[ -d "$dir" ]] || continue
-    basename "$dir"
-  done
 }
 
 usage() {

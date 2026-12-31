@@ -1,6 +1,6 @@
 # Nutanix Database Service 2.10 - PostgreSQL Compatibility Notes
 
-This file is a curated extract from the Nutanix Database Service 2.10 release notes for maintaining `ndb/2.10/matrix.json`. The release notes remain the source of truth.
+This file is a curated extract from the Nutanix Database Service 2.10 release notes for maintaining the 2.10 entries in `ndb/catalog.json`. The release notes remain the source of truth.
 
 ## Community Edition highlights
 
@@ -27,5 +27,5 @@ This file is a curated extract from the Nutanix Database Service 2.10 release no
 ## Repo curation notes
 
 - `provisioning_role=postgresql` is used only for rows that the current Packer + Ansible pipeline can attempt to build.
-- The Ubuntu 24.04 build path in `ansible/2.10` applies the rsyslog AppArmor workaround documented in the NDB 2.10 known issues.
+- The Ubuntu 24.04 build path in `ansible/roles/common` applies the rsyslog AppArmor workaround documented in the NDB 2.10 known issues.
 - Newer 2.10 rows intentionally omit the `extensions` array unless we already had packaging confidence from the existing PostgreSQL automation. This keeps PostgreSQL 18 and newly added distro rows conservative until extension coverage is revalidated.

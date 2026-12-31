@@ -44,17 +44,18 @@ run_build_wizard_tests() {
   packer_log="$tmpdir/packer.log"
   ssh_keygen_log="$tmpdir/ssh-keygen.log"
 
-  mkdir -p "$tmpdir/ndb/9.99" "$tmpdir/scripts" "$tmpdir/customizations/profiles" "$tmpdir/packer" "$stubbin"
+  mkdir -p "$tmpdir/ndb" "$tmpdir/scripts" "$tmpdir/customizations/profiles" "$tmpdir/packer" "$stubbin"
   cp "$ROOT_DIR/scripts/build_wizard.sh" "$wizard"
   cp "$ROOT_DIR/scripts/postgres_extensions.sh" "$tmpdir/scripts/postgres_extensions.sh"
   cp "$ROOT_DIR/scripts/source_images.sh" "$tmpdir/scripts/source_images.sh"
+  cp "$ROOT_DIR/scripts/catalog.sh" "$tmpdir/scripts/catalog.sh"
   cp "$ROOT_DIR/scripts/prism.sh" "$tmpdir/scripts/prism.sh"
   chmod +x "$wizard"
 
-  cat > "$tmpdir/ndb/9.99/matrix.json" <<'JSON'
+  cat > "$tmpdir/ndb/catalog.json" <<'JSON'
 [
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Rocky Linux",
@@ -71,7 +72,7 @@ run_build_wizard_tests() {
     }
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Ubuntu",
@@ -82,7 +83,7 @@ run_build_wizard_tests() {
     "qualified_extensions_empty_reason": "Self-test empty extension row."
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "MongoDB",
     "db_type": "mongodb",
     "os_type": "Rocky Linux",
@@ -93,7 +94,7 @@ run_build_wizard_tests() {
     "deployment": ["single-instance", "replica-set", "sharded-cluster"]
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "PostgreSQL Community Edition",
     "db_type": "pgsql",
     "os_type": "Red Hat Enterprise Linux (RHEL)",
@@ -104,7 +105,7 @@ run_build_wizard_tests() {
     "qualified_extensions_empty_reason": "Self-test licensed source image row."
   },
   {
-    "ndb_version": "9.99",
+    "ndb_versions": ["9.99"],
     "engine": "Metadata Only",
     "db_type": "pgsql",
     "os_type": "RHEL",

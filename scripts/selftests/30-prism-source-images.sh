@@ -554,7 +554,7 @@ run_rhel_readiness_helper_tests() {
   grep -q "RHEL staged image UUID readiness (9.6/9.7 core): incomplete" "$output" || fail "RHEL readiness helper did not report missing staged UUID readiness"
   grep -q "RHEL_97_UUID=missing" "$output" || fail "RHEL readiness helper did not report missing RHEL 9.7 UUID"
   grep -q "RHEL_10_UUID=missing" "$output" || fail "RHEL readiness helper did not report missing RHEL 10 UUID"
-  grep -q "ndb/2.11/matrix.json" "$output" || fail "RHEL readiness helper missing 2.11 coverage audit command"
+  grep -q "scripts/live_coverage_audit.sh" "$output" || fail "RHEL readiness helper missing coverage audit command"
 
   (
     export NDB_RHEL_9_6_IMAGE_URI=/private/rhel-9.6.qcow2

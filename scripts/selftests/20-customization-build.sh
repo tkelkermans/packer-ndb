@@ -25,34 +25,32 @@ run_customization_profile_static_tests() {
   pass "customization profile static skeleton"
 }
 run_rhel_activation_key_guard_tests() {
-  local version playbook_file role_file image_prepare_file subscription_line common_line tmpdir output
+  local playbook_file role_file image_prepare_file subscription_line common_line tmpdir output
 
   grep -q "NDB_RHEL_ORGID" "$ROOT_DIR/build.sh" || fail "build.sh does not pass NDB_RHEL_ORGID to Ansible"
   grep -q "NDB_RHEL_ACTIVATIONKEY" "$ROOT_DIR/build.sh" || fail "build.sh does not pass NDB_RHEL_ACTIVATIONKEY to Ansible"
   grep -q "RHEL subscription activation:" "$ROOT_DIR/build.sh" || fail "build.sh dry-run missing non-secret RHEL activation readiness"
 
-  for version in $(selftest_ndb_versions); do
-    playbook_file="$ROOT_DIR/ansible/$version/playbooks/site.yml"
-    role_file="$ROOT_DIR/ansible/$version/roles/rhel_subscription/tasks/main.yml"
-    image_prepare_file="$ROOT_DIR/ansible/$version/roles/image_prepare/tasks/main.yml"
+  playbook_file="$ROOT_DIR/ansible/playbooks/site.yml"
+  role_file="$ROOT_DIR/ansible/roles/rhel_subscription/tasks/main.yml"
+  image_prepare_file="$ROOT_DIR/ansible/roles/image_prepare/tasks/main.yml"
 
-    [[ -f "$role_file" ]] || fail "missing RHEL subscription role for NDB $version"
-    grep -q "rhel_subscription" "$playbook_file" || fail "site playbook $version does not run RHEL subscription role"
-    subscription_line=$(grep -n "rhel_subscription" "$playbook_file" | head -n1 | cut -d: -f1)
-    common_line=$(grep -n -- "- common" "$playbook_file" | head -n1 | cut -d: -f1)
-    [[ -n "$subscription_line" && -n "$common_line" && "$subscription_line" -lt "$common_line" ]] || fail "site playbook $version must register RHEL before common package installation"
+  [[ -f "$role_file" ]] || fail "missing RHEL subscription role"
+  grep -q "rhel_subscription" "$playbook_file" || fail "site playbook does not run RHEL subscription role"
+  subscription_line=$(grep -n "rhel_subscription" "$playbook_file" | head -n1 | cut -d: -f1)
+  common_line=$(grep -n -- "- common" "$playbook_file" | head -n1 | cut -d: -f1)
+  [[ -n "$subscription_line" && -n "$common_line" && "$subscription_line" -lt "$common_line" ]] || fail "site playbook must register RHEL before common package installation"
 
-    grep -q "subscription-manager" "$role_file" || fail "RHEL subscription role $version does not use subscription-manager"
-    grep -q "register" "$role_file" || fail "RHEL subscription role $version does not register systems"
-    grep -q "rhel_subscription_org_id" "$role_file" || fail "RHEL subscription role $version missing org id variable"
-    grep -q "rhel_subscription_activation_key" "$role_file" || fail "RHEL subscription role $version missing activation key variable"
-    grep -q "codeready-builder-for-rhel" "$role_file" || fail "RHEL subscription role $version does not enable CodeReady Builder for build-time packages"
-    grep -q "no_log: true" "$role_file" || fail "RHEL subscription role $version does not hide activation key task output"
-    ! grep -q "subscription-manager attach" "$role_file" || fail "RHEL subscription role $version should not manually attach subscriptions"
+  grep -q "subscription-manager" "$role_file" || fail "RHEL subscription role does not use subscription-manager"
+  grep -q "register" "$role_file" || fail "RHEL subscription role does not register systems"
+  grep -q "rhel_subscription_org_id" "$role_file" || fail "RHEL subscription role missing org id variable"
+  grep -q "rhel_subscription_activation_key" "$role_file" || fail "RHEL subscription role missing activation key variable"
+  grep -q "codeready-builder-for-rhel" "$role_file" || fail "RHEL subscription role does not enable CodeReady Builder for build-time packages"
+  grep -q "no_log: true" "$role_file" || fail "RHEL subscription role does not hide activation key task output"
+  ! grep -q "subscription-manager attach" "$role_file" || fail "RHEL subscription role should not manually attach subscriptions"
 
-    grep -q "subscription-manager unregister" "$image_prepare_file" || fail "image_prepare $version does not unregister RHSM before image capture"
-    grep -q "subscription-manager clean" "$image_prepare_file" || fail "image_prepare $version does not clean RHSM before image capture"
-  done
+  grep -q "subscription-manager unregister" "$image_prepare_file" || fail "image_prepare does not unregister RHSM before image capture"
+  grep -q "subscription-manager clean" "$image_prepare_file" || fail "image_prepare does not clean RHSM before image capture"
 
   grep -q "NDB_RHEL_ORGID" "$ROOT_DIR/scripts/source_image_ssh_probe.sh" || fail "source image probe does not use RHEL org id"
   grep -q "NDB_RHEL_ACTIVATIONKEY" "$ROOT_DIR/scripts/source_image_ssh_probe.sh" || fail "source image probe does not use RHEL activation key"
@@ -103,21 +101,19 @@ run_customization_profile_cli_tests() {
   pass "customization profile CLI guards"
 }
 run_customization_profile_ansible_tests() {
-  for version in $(selftest_ndb_versions); do
-    [[ -f "$ROOT_DIR/ansible/$version/playbooks/customization_preflight.yml" ]] || fail "missing customization preflight playbook $version"
-    [[ -f "$ROOT_DIR/ansible/$version/roles/customization_profile/tasks/main.yml" ]] || fail "missing customization_profile role $version"
-    grep -q "include_vars" "$ROOT_DIR/ansible/$version/roles/customization_profile/tasks/main.yml" || fail "customization_profile $version does not load profile YAML"
-    grep -q "customization_allowed_phases" "$ROOT_DIR/ansible/$version/roles/customization_profile/tasks/main.yml" || fail "customization_profile $version does not validate allowed phases"
-    grep -q "include_role" "$ROOT_DIR/ansible/$version/roles/customization_profile/tasks/main.yml" || fail "customization_profile $version does not run phase roles"
-  done
+  [[ -f "$ROOT_DIR/ansible/playbooks/customization_preflight.yml" ]] || fail "missing customization preflight playbook"
+  [[ -f "$ROOT_DIR/ansible/roles/customization_profile/tasks/main.yml" ]] || fail "missing customization_profile role"
+  grep -q "include_vars" "$ROOT_DIR/ansible/roles/customization_profile/tasks/main.yml" || fail "customization_profile does not load profile YAML"
+  grep -q "customization_allowed_phases" "$ROOT_DIR/ansible/roles/customization_profile/tasks/main.yml" || fail "customization_profile does not validate allowed phases"
+  grep -q "include_role" "$ROOT_DIR/ansible/roles/customization_profile/tasks/main.yml" || fail "customization_profile does not run phase roles"
   grep -q "customization_preflight.yml" "$ROOT_DIR/build.sh" || fail "build.sh does not run customization preflight"
   pass "customization profile Ansible preflight guards"
 }
 run_customization_build_dispatch_tests() {
   grep -q "ansible_roles_path_env" "$ROOT_DIR/packer/variables.pkr.hcl" || fail "Packer variables missing ansible_roles_path_env"
   grep -q "ANSIBLE_ROLES_PATH" "$ROOT_DIR/packer/database.pkr.hcl" || fail "Packer does not pass ANSIBLE_ROLES_PATH"
-  grep -q "customization_phase: pre_common" "$ROOT_DIR/ansible/2.10/playbooks/site.yml" || fail "site playbook missing pre_common customization phase"
-  grep -q "customization_phase: post_database" "$ROOT_DIR/ansible/2.10/playbooks/site.yml" || fail "site playbook missing post_database customization phase"
+  grep -q "customization_phase: pre_common" "$ROOT_DIR/ansible/playbooks/site.yml" || fail "site playbook missing pre_common customization phase"
+  grep -q "customization_phase: post_database" "$ROOT_DIR/ansible/playbooks/site.yml" || fail "site playbook missing post_database customization phase"
   grep -q "custom_internal_ca" "$ROOT_DIR/customizations/examples/internal-ca/roles/custom_internal_ca/tasks/main.yml" || fail "missing internal CA role marker"
   grep -q "ndb-example-otelcol" "$ROOT_DIR/customizations/examples/monitoring-agent/roles/custom_monitoring_agent/tasks/main.yml" || fail "missing monitoring role marker"
   grep -q "vm.swappiness" "$ROOT_DIR/customizations/examples/os-hardening/roles/custom_os_hardening/tasks/main.yml" || fail "missing hardening role marker"
@@ -287,8 +283,8 @@ run_customization_build_time_vars_dry_run_tests() {
     - role: customization_profile
 YAML
 
-  roles_path="$ROOT_DIR/ansible/2.10/roles:$ROOT_DIR/customizations/examples/internal-ca/roles:$ROOT_DIR/customizations/examples/monitoring-agent/roles:$ROOT_DIR/customizations/examples/os-hardening/roles:$ROOT_DIR/customizations/examples/enterprise-validation/roles:$ROOT_DIR/customizations/local"
-  if ANSIBLE_ROLES_PATH="$roles_path" ANSIBLE_CONFIG="$ROOT_DIR/ansible/2.10/ansible.cfg" \
+  roles_path="$ROOT_DIR/ansible/roles:$ROOT_DIR/customizations/examples/internal-ca/roles:$ROOT_DIR/customizations/examples/monitoring-agent/roles:$ROOT_DIR/customizations/examples/os-hardening/roles:$ROOT_DIR/customizations/examples/enterprise-validation/roles:$ROOT_DIR/customizations/local"
+  if ANSIBLE_ROLES_PATH="$roles_path" ANSIBLE_CONFIG="$ROOT_DIR/ansible/ansible.cfg" \
     ansible-playbook -i localhost, -c local -e "@$vars_file" "$probe_playbook" >"$probe_output" 2>&1; then
     :
   else

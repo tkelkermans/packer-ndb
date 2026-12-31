@@ -6,6 +6,10 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$ROOT_DIR/scripts/postgres_extensions.sh"
 # shellcheck source=scripts/source_images.sh
 source "$ROOT_DIR/scripts/source_images.sh"
+# shellcheck source=scripts/catalog.sh
+source "$ROOT_DIR/scripts/catalog.sh"
+
+CATALOG_FILE="$ROOT_DIR/ndb/catalog.json"
 
 REQUIRED_LIVE_COMMANDS=(packer ansible-playbook curl ssh base64)
 LIVE_ENV_KEYS=(
@@ -334,24 +338,24 @@ mongodb_deployments_human() {
 }
 
 load_ndb_versions() {
-  find "$ROOT_DIR/ndb" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort
+  catalog_versions "$CATALOG_FILE"
 }
 
 load_buildable_rows() {
-  local matrix_file=$1
+  local ndb_version=$1
   local filter_name=$2
   case "$filter_name" in
     all)
-      jq -c '.[] | select((.provisioning_role // "") as $role | ($role == "postgresql" or $role == "mongodb"))' "$matrix_file"
+      catalog_rows "$CATALOG_FILE" "$ndb_version" | jq -c '.[] | select((.provisioning_role // "") as $role | ($role == "postgresql" or $role == "mongodb"))'
       ;;
     pgsql_extensions)
-      jq -c '.[] | select((.provisioning_role // "") == "postgresql" and ((.qualified_extensions // []) | length) > 0)' "$matrix_file"
+      catalog_rows "$CATALOG_FILE" "$ndb_version" | jq -c '.[] | select((.provisioning_role // "") == "postgresql" and ((.qualified_extensions // []) | length) > 0)'
       ;;
     pgsql_no_extensions)
-      jq -c '.[] | select((.provisioning_role // "") == "postgresql" and ((.qualified_extensions // []) | length) == 0)' "$matrix_file"
+      catalog_rows "$CATALOG_FILE" "$ndb_version" | jq -c '.[] | select((.provisioning_role // "") == "postgresql" and ((.qualified_extensions // []) | length) == 0)'
       ;;
     mongodb)
-      jq -c '.[] | select((.provisioning_role // "") == "mongodb")' "$matrix_file"
+      catalog_rows "$CATALOG_FILE" "$ndb_version" | jq -c '.[] | select((.provisioning_role // "") == "mongodb")'
       ;;
     *)
       fail "Unknown row filter: $filter_name"
@@ -410,7 +414,7 @@ print_row_details() {
       if [[ -n "$reason" ]]; then
         printf '  Qualified extension reason: %s\n' "$reason"
       else
-        printf '  Extension warning: missing qualified_extensions_empty_reason; run scripts/matrix_validate.sh ndb/*/matrix.json before building.\n'
+        printf '  Extension warning: missing qualified_extensions_empty_reason; run scripts/matrix_validate.sh before building.\n'
       fi
     fi
   elif [[ "$role" == "mongodb" ]]; then
@@ -720,7 +724,7 @@ POSTGRES_EXTENSIONS_SUMMARY="none"
 POSTGRES_IMAGE_SUFFIX_SUMMARY="none"
 
 main() {
-  local versions=() version_choice ndb_version matrix_file
+  local versions=() version_choice ndb_version
   local filter_choice filter_name rows=() row_labels=() row_choice row_json
   local action_choice action_arg db_type os_type os_version db_version final_choice source_summary extensions_summary image_suffix_summary
   local version row
@@ -738,13 +742,12 @@ main() {
   cd "$ROOT_DIR"
   run_first_build_assistant
 
+  [[ -f "$CATALOG_FILE" ]] || fail "Support catalog not found: $CATALOG_FILE"
   while IFS= read -r version; do
     versions+=("$version")
   done < <(load_ndb_versions)
   version_choice=$(prompt_menu "NDB version" "${versions[@]}")
   ndb_version="${versions[$version_choice]}"
-  matrix_file="$ROOT_DIR/ndb/$ndb_version/matrix.json"
-  [[ -f "$matrix_file" ]] || fail "Matrix file not found: $matrix_file"
 
   filter_choice=$(prompt_menu "Rows to show" \
     "All buildable rows" \
@@ -761,7 +764,7 @@ main() {
   while IFS= read -r row; do
     rows+=("$row")
     row_labels+=("$(row_label "$row")")
-  done < <(load_buildable_rows "$matrix_file" "$filter_name")
+  done < <(load_buildable_rows "$ndb_version" "$filter_name")
   if (( ${#rows[@]} == 0 )); then
     fail "No buildable rows match the selected filter."
   fi
