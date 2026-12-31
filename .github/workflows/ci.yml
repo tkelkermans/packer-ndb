@@ -78,7 +78,7 @@ jobs:
             -var cluster_name=placeholder \
             -var subnet_name=placeholder \
             -var image_name=ci-placeholder \
-            -var ndb_version=2.10 \
+            -var "ndb_versions=2.10, 2.11" \
             -var db_type=pgsql \
             -var db_version=18 \
             -var os_type="Rocky Linux" \
@@ -96,7 +96,7 @@ jobs:
             -var cluster_name=placeholder \
             -var subnet_name=placeholder \
             -var image_name=ci-placeholder-mongo \
-            -var ndb_version=2.10 \
+            -var "ndb_versions=2.10, 2.11" \
             -var db_type=mongodb \
             -var db_version=8.0 \
             -var os_type="Rocky Linux" \

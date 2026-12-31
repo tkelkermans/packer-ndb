@@ -220,29 +220,36 @@ UBUNTU_2204_UUID="replace-with-ubuntu-22.04-image-uuid"
 ./test.sh --include-db-type mongodb --source-image-uuid-map "rocky-linux-9.6=${ROCKY_96_UUID},rocky-linux-9.7=${ROCKY_97_UUID},ubuntu-linux-22.04=${UBUNTU_2204_UUID}" --validate --validate-artifact --manifest --max-parallel 1
 ```
 
-After live matrix runs, audit manifest coverage against every buildable matrix row:
+Each distinct image is built once, even when several NDB versions share it. The full matrix has 99 buildable rows but only 65 images. Images that already exist are reused; add `--rebuild` to build them again. See [Image Reuse](#image-reuse).
+
+After live matrix runs, audit your images and certifications against the support catalog:
 
 ```bash
 scripts/live_coverage_audit.sh
 ```
 
-The audit exits non-zero and lists missing rows until each buildable row has a manifest with `status=success`, in-guest validation `passed`, artifact validation `passed`, and validation VM cleanup `deleted`.
+The audit reports two numbers:
+
+- **Images built and validated.** An image counts when a manifest has `status=success`, in-guest validation `passed`, artifact validation `passed`, and validation VM cleanup `deleted`.
+- **NDB version pairings certified.** A pairing counts when the end-to-end test passed for the newest build of that image on that NDB version. See [Certifications](#certifications).
+
+It lists what is missing, and exits non-zero until both are complete.
 
 Add `--include-ndb 2.11` (or a comma-separated list) to audit only some NDB versions.
 
-Add `--suggest-runs` when you want one copy-pasteable validated build command per missing row:
+Add `--suggest-runs` when you want one copy-pasteable build command per missing image, and one end-to-end test command per NDB version that still needs certification:
 
 ```bash
 scripts/live_coverage_audit.sh --suggest-runs
 ```
 
-If the missing rows should reuse staged Prism source images, pass the same source-image UUID map you use with `test.sh`. Matching rows will include `--source-image-uuid` in the suggested `build.sh` command:
+If the missing images should use staged Prism source images, pass the same source-image UUID map you use with `test.sh`. Matching images will include `--source-image-uuid` in the suggested `build.sh` command:
 
 ```bash
 scripts/live_coverage_audit.sh --suggest-runs --source-image-uuid-map "rhel-9.6=${RHEL_96_UUID},rhel-9.7=${RHEL_97_UUID}"
 ```
 
-If the missing rows also need an enterprise customization profile, add the same profile to the suggestion command:
+If the missing images also need an enterprise customization profile, add the same profile to the suggestion command:
 
 ```bash
 scripts/live_coverage_audit.sh --suggest-runs --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid-map "rhel-9.6=${RHEL_96_UUID},rhel-9.7=${RHEL_97_UUID}"
@@ -302,11 +309,12 @@ packer fmt -check packer
 3. Validates the matrix unless `SKIP_MATRIX_VALIDATION=true`.
 4. Resolves a source image from `images.json` or from `--source-image-uri` / `--source-image-name`.
 5. Generates a temporary Ansible vars file for the selected row.
-6. Runs Packer against `packer/database.pkr.hcl`.
-7. If `--validate` is set, runs in-guest validation before the image is saved.
-8. Resolves the saved image UUID in Prism after Packer succeeds.
-9. If `--validate-artifact` is set, boots a disposable VM from the saved image and validates the final artifact.
-10. If `--manifest` is set, writes a JSON manifest under `manifests/`.
+6. Computes the build key. If an identical image already exists, stops here and reports it. See [Image Reuse](#image-reuse).
+7. Runs Packer against `packer/database.pkr.hcl`.
+8. If `--validate` is set, runs in-guest validation before the image is saved.
+9. Resolves the saved image UUID in Prism after Packer succeeds.
+10. If `--validate-artifact` is set, boots a disposable VM from the saved image and validates the final artifact.
+11. If `--manifest` is set, writes a JSON manifest under `manifests/`.
 
 Temporary files are removed automatically. Manifests are ignored by git because they contain environment-specific build records.
 
@@ -682,30 +690,48 @@ First preview the rows it will run:
 op run --env-file=.env -- scripts/ndb_e2e_validate.sh --dry-run --limit 3
 ```
 
+Live runs need `--ndb-version`: the NDB version your server runs. Only rows for
+that version are tested. The script records the version you give and does not
+check it against the server, so make sure it is right.
+
 Run one PostgreSQL smoke test:
 
 ```bash
-op run --env-file=.env -- scripts/ndb_e2e_validate.sh --db-type pgsql --limit 1
+op run --env-file=.env -- scripts/ndb_e2e_validate.sh --db-type pgsql --limit 1 --ndb-version 2.10
 ```
 
 Run one MongoDB smoke test:
 
 ```bash
-op run --env-file=.env -- scripts/ndb_e2e_validate.sh --db-type mongodb --limit 1
+op run --env-file=.env -- scripts/ndb_e2e_validate.sh --db-type mongodb --limit 1 --ndb-version 2.10
 ```
 
-Run the full latest-success image matrix:
+Test every built image that supports that NDB version:
 
 ```bash
-op run --env-file=.env -- scripts/ndb_e2e_validate.sh
+op run --env-file=.env -- scripts/ndb_e2e_validate.sh --ndb-version 2.10
 ```
+
+Rows without a built image are counted and skipped.
 
 Before a long run, check that the selected manifest images still exist in
 Prism:
 
 ```bash
-op run --env-file=.env -- scripts/ndb_e2e_validate.sh --preflight-images
+op run --env-file=.env -- scripts/ndb_e2e_validate.sh --preflight-images --ndb-version 2.10
 ```
+
+#### Certifications
+
+When a row passes, the script writes a certification under `certifications/`. It
+links the image name, image UUID and build key to the NDB version, with the test
+date and the NDB operation IDs. The files are ignored by git.
+
+A certification covers one image on one NDB version. An image shared by NDB 2.10
+and 2.11 needs a pass on a server of each version, and a rebuilt image needs to
+be certified again. Certified rows are skipped on the next run; add
+`--rerun-passed` to test them again. Set `NDB_E2E_CERTIFICATION_DIR` to keep the
+files elsewhere.
 
 The script is intentionally serialized. Do not run multiple copies at the same
 time against the same NDB server. Results are appended to
@@ -814,6 +840,8 @@ Manifest files are written under `manifests/` and are ignored by git.
 Useful fields:
 
 - `status`: final build status, usually `success` or `failed`.
+- `build.key`, `build.inputs`: the [build key](#image-reuse) and what it was computed from.
+- `build.ndb_versions`: the NDB versions that support this image.
 - `selection`: the matrix selection used for the build.
 - `source_image`: whether the source came from a remote URI, local path, staged image, or existing Prism image.
 - `packer.started_at`, `packer.finished_at`, `packer.duration_seconds`: the Packer phase only.
@@ -826,6 +854,39 @@ Useful fields:
 - `cleanup.packer_builder_vm`: cleanup status for a failed Packer builder VM. `deleted` means the failed builder VM was removed; `kept-on-failure` means `--retain-failed-builder` intentionally retained it; `kept-debug` means `--debug` intentionally retained it.
 
 If artifact validation succeeds but the validation VM cannot be deleted, the build fails instead of hiding a leaked VM.
+
+## Image Reuse
+
+`build.sh` does not build an image that you already have. It computes a build key
+from everything that determines the image:
+
+- the catalog entry, without its NDB versions and notes
+- the source image
+- the selected PostgreSQL extensions
+- the Ansible roles and playbook, the Packer template and the build cloud-init
+- the VM disk size and boot type
+- the customization profile, with its variable files and roles
+
+An earlier image is reused when all of these are true:
+
+- its manifest has the same build key and `status=success`
+- it is less than 30 days old
+- it passed the validation this run asks for with `--validate` or `--validate-artifact`
+- it is still in Prism
+
+Only builds made with `--manifest` can be reused, because the key is stored in the
+manifest. `--dry-run` shows the build key and whether an image could be reused.
+
+Reuse has a maximum age because most packages are not pinned: building again
+later can bring in newer packages and security updates. Change the limit with
+`NDB_IMAGE_MAX_AGE_DAYS`; `0` turns reuse off.
+
+Use `--rebuild` when something changed that the key cannot see:
+
+- a source image was replaced under the same URL or Prism name
+- a customization role uses files or environment variables that the profile does
+  not list
+- you need the latest packages now
 
 ## Release Onboarding
 
@@ -869,7 +930,7 @@ enable the target observer for the failing row. Run it inside the same serialize
 E2E command, not as a separate parallel process:
 
 ```bash
-op run --env-file=.env -- env NDB_E2E_TARGET_OBSERVER=true NDB_E2E_NDB_API_TIMEOUT=600 scripts/ndb_e2e_validate.sh --row-id 210-pg16-debian12 --rerun-passed
+op run --env-file=.env -- env NDB_E2E_TARGET_OBSERVER=true NDB_E2E_NDB_API_TIMEOUT=600 scripts/ndb_e2e_validate.sh --ndb-version 2.10 --row-id 210-pg16-debian12 --rerun-passed
 ```
 
 The observer writes best-effort NDB operation snapshots and target SSH snapshots
@@ -1076,7 +1137,7 @@ When the run finishes, audit the manifests against the full buildable matrix:
 scripts/live_coverage_audit.sh
 ```
 
-The goal state is `Missing live rows: 0`. If rows still show as missing, rerun only those rows after resolving the recorded manifest error or Prism-side failure.
+The goal state is that every RHEL image is built. If images still show as missing, rerun only those after resolving the recorded manifest error or Prism-side failure.
 
 ### Estimating How Long A Run Will Take
 
@@ -1091,8 +1152,8 @@ scripts/campaign_estimate.sh --json | jq '.estimate'
 ```
 
 The report gives the median observed build time, a per-OS and per-engine
-breakdown, and the projected wall clock for the selected rows at a given
-concurrency. Rows with no comparable build on record fall back to the overall
+breakdown, and the projected wall clock for the selected images at a given
+concurrency. Images with no comparable build on record fall back to the overall
 median and are counted separately, so you can see how much of the total is
 measured and how much is extrapolated. It is offline and needs no credentials.
 
@@ -1108,13 +1169,16 @@ lower bound.
 Flags that exist but are easy to miss (the common ones appear throughout
 this README):
 
+- `build.sh --rebuild`, `test.sh --rebuild` — build even when an identical
+  image already exists.
 - `build.sh --no-customizations` — force a build without any customization
   profile even when one is configured.
 - `test.sh --all-db-types` — clear an earlier `--include-db-type` filter;
   `test.sh --exclude-os "OS NAME"` — skip an OS across the matrix run;
-  `test.sh --dry-run` — forward `--dry-run` to every selected `build.sh` row.
+  `test.sh --dry-run` — forward `--dry-run` to every selected build.
 - `scripts/live_coverage_audit.sh --manifest-dir DIR` — audit manifests from
-  a different directory.
+  a different directory; `--certification-dir DIR` does the same for
+  certifications.
 - `scripts/campaign_estimate.sh --manifests DIR` — estimate from manifests in
   a different directory.
 - `scripts/prism_image_activate.sh --wait-timeout SECONDS` — cap the Prism
@@ -1136,6 +1200,7 @@ this README):
 |   |-- 2.10/
 |   `-- 2.11/
 |-- build.sh
+|-- certifications/             (NDB versions each image has passed on)
 |-- customizations/
 |-- docs/
 |   |-- architecture-proposal.md
@@ -1155,6 +1220,7 @@ this README):
 |-- scripts/
 |   |-- args.sh                 (sourced: CLI argument guards)
 |   |-- artifact_validate.sh
+|   |-- build_key.sh            (sourced: build key and image reuse)
 |   |-- build_wizard.sh
 |   |-- catalog.sh              (sourced: support catalog reader)
 |   |-- campaign_estimate.sh     (wall-clock estimate from recorded manifests)
@@ -1296,7 +1362,7 @@ Direct CLI users can pass a comma-separated list:
 
 Use `--extensions none` or omit `--extensions` to install no extensions. Use `--extensions all-qualified` only for coverage-style builds where you want every release-note-qualified extension that this project can install today.
 
-When extensions are selected, the generated image name includes an `ext-...` suffix before the timestamp. This makes multiple images for the same NDB, OS, and PostgreSQL version easy to tell apart in Prism.
+When extensions are selected, the generated image name includes an `ext-...` suffix before the build key. This makes multiple images for the same OS and PostgreSQL version easy to tell apart in Prism.
 
 The build tool currently knows how to install and validate these PostgreSQL extensions:
 
@@ -1356,43 +1422,45 @@ checks.
 Images without a variant use this pattern:
 
 ```text
-ndb-<ndb_version>-<db_type>-<db_version>-<os_type>-<os_version>-<timestamp>
+ndb-<db_type>-<db_version>-<os_type>-<os_version>-<key>-<timestamp>
 ```
 
 Example:
 
 ```text
-ndb-2.10-pgsql-18-Rocky Linux-9.7-20260424000000
+ndb-pgsql-18-Rocky Linux-9.7-3f9a1c20-20260424000000
 ```
 
-PostgreSQL rows that include `ha_components` add an `ha` suffix before the timestamp. This makes NDB software-profile-ready images easy to distinguish from PostgreSQL images that do not include the HA binaries NDB checks during profile creation.
+`<key>` is the first eight characters of the [build key](#image-reuse). The NDB versions that support the image are in its Prism description and in the manifest, not in the name.
+
+PostgreSQL rows that include `ha_components` add an `ha` suffix before the build key. This makes NDB software-profile-ready images easy to distinguish from PostgreSQL images that do not include the HA binaries NDB checks during profile creation.
 
 ```text
-ndb-<ndb_version>-pgsql-<db_version>-<os_type>-<os_version>-ha-<timestamp>
+ndb-pgsql-<db_version>-<os_type>-<os_version>-ha-<key>-<timestamp>
 ```
 
 Example:
 
 ```text
-ndb-2.10-pgsql-18-Rocky Linux-9.7-ha-20260424000000
+ndb-pgsql-18-Rocky Linux-9.7-ha-3f9a1c20-20260424000000
 ```
 
 PostgreSQL rows with a package patch pin add a `pg<major>-<patch>` suffix. For example, a Debian 12 PostgreSQL 16 row pinned to `16.12` uses:
 
 ```text
-ndb-2.10-pgsql-16-Debian-12-ha-pg16-12-20260424000000
+ndb-pgsql-16-Debian-12-ha-pg16-12-3f9a1c20-20260424000000
 ```
 
 PostgreSQL images with selected extensions add a readable extension suffix after the HA and package-pin suffixes:
 
 ```text
-ndb-<ndb_version>-pgsql-<db_version>-<os_type>-<os_version>-ha-pg<major>-<patch>-ext-<extensions>-<timestamp>
+ndb-pgsql-<db_version>-<os_type>-<os_version>-ha-pg<major>-<patch>-ext-<extensions>-<key>-<timestamp>
 ```
 
 Example:
 
 ```text
-ndb-2.10-pgsql-16-Debian-12-ha-pg16-12-ext-pgvector-postgis-20260424000000
+ndb-pgsql-16-Debian-12-ha-pg16-12-ext-pgvector-postgis-3f9a1c20-20260424000000
 ```
 
 If many extensions are selected, the suffix keeps the first few extension names and adds a short checksum so the name stays shorter while still distinguishing the variant. The manifest remains the source of truth for the exact selected extension list.

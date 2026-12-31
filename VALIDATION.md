@@ -50,8 +50,9 @@ package versions, but have not been re-proven recently — build them with
 
 ## Checking Your Own Coverage
 
-Manifests under `manifests/` record what you have built locally. Audit them
-against the matrix:
+Manifests under `manifests/` record what you have built locally, and
+certifications under `certifications/` record which NDB versions each image has
+passed on. Audit both against the support catalog:
 
 ```bash
 scripts/live_coverage_audit.sh
@@ -79,7 +80,7 @@ order when a lab is available (always `--preflight-images` before E2E):
 
 Estimate the cost before committing to a run. `scripts/campaign_estimate.sh`
 aggregates the durations already recorded in `manifests/` and projects the
-selected rows at a given concurrency:
+selected images at a given concurrency:
 
 ```bash
 scripts/campaign_estimate.sh
@@ -87,7 +88,7 @@ scripts/campaign_estimate.sh --allow-rhel --max-parallel 4
 ```
 
 It refuses to answer when no manifest records a completed build, and it counts
-extrapolated rows separately from measured ones.
+extrapolated images separately from measured ones.
 
 `test.sh --max-parallel N` gives a freed slot to whichever build finishes
 first, so a slow row no longer holds up the queue behind it. The default stays
@@ -252,5 +253,6 @@ scripts/live_coverage_audit.sh --suggest-runs --customization-profile customizat
 Completion requires:
 
 ```text
-Missing live rows: 0
+Images built and validated: 65 of 65
+NDB version pairings certified: 99 of 99
 ```

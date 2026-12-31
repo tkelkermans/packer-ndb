@@ -64,6 +64,10 @@ ansible/vars*.json
 manifests/*.json
 !manifests/.gitkeep
 
+# NDB certification records
+certifications/*.json
+!certifications/.gitkeep
+
 # Private enterprise customization overlays
 customizations/local/**
 !customizations/local/

@@ -198,12 +198,12 @@ run_e2e_row() {
     extra_args+=("${@:2}")
   fi
   run_cmd "NDB E2E row ${row_id}" \
-    "$ROOT_DIR/scripts/ndb_e2e_validate.sh" --row-id "$row_id" --limit 1 "${extra_args[@]}"
+    "$ROOT_DIR/scripts/ndb_e2e_validate.sh" --ndb-version "$NDB_VERSION_DEFAULT" --row-id "$row_id" --limit 1 ${extra_args[@]+"${extra_args[@]}"}
 }
 
 run_e2e_preflight_images() {
   run_cmd "NDB E2E image preflight" \
-    "$ROOT_DIR/scripts/ndb_e2e_validate.sh" --preflight-images
+    "$ROOT_DIR/scripts/ndb_e2e_validate.sh" --ndb-version "$NDB_VERSION_DEFAULT" --preflight-images
 }
 
 phase_ubuntu_pg18_e2e() {

@@ -1,7 +1,7 @@
 # Architecture Proposal: Build Once, Certify Per Release
 
-Status: **proposal.** Stages 1 and 2 are implemented; stages 3 and 4 are
-not started. The evidence below describes the project before stage 2, at commit
+Status: **proposal.** Stages 1 to 3 are implemented; stage 4 is not
+started. The evidence below describes the project before stage 2, at commit
 `0f17177`; run its commands there.
 
 ## Summary
@@ -165,6 +165,13 @@ and split certification from build records.
 *Done when:* a dry run of the full matrix plans 65 builds rather than 99, and a
 changed role, source image or profile changes the key.
 
+*Result:* implemented. A dry run of the full matrix plans 65 builds, and
+`scripts/selftests/80-build-once.sh` checks each input of the key. Reuse is on by
+default with a maximum image age of 30 days. End-to-end runs must state the NDB
+version of the server. Recording installed package versions in the manifest is
+not done. Nothing in this stage has run against a real Prism Central or NDB
+server.
+
 ### Stage 4: prove it in the lab
 
 Run the campaign on the smaller set of builds, certifying each image on every
@@ -203,7 +210,7 @@ by [issue #2](https://github.com/tkelkermans/packer-ndb/issues/2).
 
 1. Does anything outside this repository depend on the NDB version in image
    names?
-2. How old may an image be before it must be rebuilt?
+2. How old may an image be before it must be rebuilt? The default is 30 days.
 3. Is there an NDB server available for each of 2.9, 2.10 and 2.11? Without
    one, that version's rows cannot be certified.
 4. Is NDB 2.9 still needed? It accounts for 14 of the 65 distinct images on

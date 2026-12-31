@@ -11,6 +11,7 @@ source "$ROOT_DIR/scripts/catalog.sh"
 MANIFEST_DIR="$ROOT_DIR/manifests"
 CATALOG_FILE="$ROOT_DIR/ndb/catalog.json"
 INCLUDE_NDB=()
+CERTIFICATION_DIR="$ROOT_DIR/certifications"
 SUGGEST_RUNS=false
 SOURCE_IMAGE_UUID_MAP_RAW=""
 CUSTOMIZATION_PROFILE=""
@@ -19,18 +20,22 @@ SOURCE_IMAGE_UUID_VALUES=()
 
 usage() {
   cat <<'EOF'
-Usage: scripts/live_coverage_audit.sh [--suggest-runs] [--customization-profile PROFILE] [--source-image-uuid-map MAP] [--manifest-dir DIR] [--include-ndb LIST] [--catalog FILE]
+Usage: scripts/live_coverage_audit.sh [--suggest-runs] [--customization-profile PROFILE] [--source-image-uuid-map MAP] [--manifest-dir DIR] [--certification-dir DIR] [--include-ndb LIST] [--catalog FILE]
 
-Audits buildable matrix rows against successful live build manifests.
+Reports how many of the images in the support catalog are built, and how many
+NDB version pairings are certified. Exits non-zero until both are complete.
 
-A row is counted as covered only when a manifest records:
+A pairing is certified when scripts/ndb_e2e_validate.sh passed for the newest
+validated build of the image on that NDB version.
+
+An image is counted as built only when a manifest records:
   status == success
   validation.in_guest == passed
   validation.artifact == passed
   cleanup.artifact_validation_vm == deleted
 
 Options:
-  --suggest-runs                 Print one validated build.sh command for each missing row.
+  --suggest-runs                 Print one validated build.sh command for each missing image.
   --customization-profile PROFILE
                                   Add --customization-profile to suggested commands.
   --include-ndb LIST             Comma-separated NDB versions to audit (default: all).
@@ -124,6 +129,11 @@ while [[ $# -gt 0 ]]; do
       IFS=',' read -r -a INCLUDE_NDB <<<"$2"
       shift
       ;;
+    --certification-dir)
+      require_option_value "$1" "$#"
+      CERTIFICATION_DIR=$2
+      shift
+      ;;
     --manifest-dir)
       require_option_value "$1" "$#"
       MANIFEST_DIR=$2
@@ -155,68 +165,85 @@ done
 TMPDIR=$(mktemp -d)
 trap 'rm -rf "$TMPDIR"' EXIT
 
-EXPECTED_ROWS="$TMPDIR/expected.tsv"
-SUCCESS_ROWS="$TMPDIR/success.tsv"
-COVERED_ROWS="$TMPDIR/covered.tsv"
-MISSING_ROWS="$TMPDIR/missing.tsv"
+# read_records DIR FILTER: one JSON array of the records that pass FILTER. Files
+# are read separately, so a damaged one is reported instead of hiding the rest.
+read_records() {
+  local dir=$1 filter=$2 file
+  if [[ -d "$dir" ]]; then
+    while IFS= read -r file; do
+      jq -c "$filter" "$file" 2>/dev/null || printf 'Warning: ignoring unreadable record: %s\n' "$file" >&2
+    done < <(find "$dir" -maxdepth 1 -type f -name '*.json' | sort)
+  fi | jq -s .
+}
 
-# Coverage keys include MongoDB edition and deployment so a community
-# manifest cannot cover a row later requalified as enterprise (or with a
-# different deployment set). Manifests carry these in .matrix_row.
-catalog_rows "$CATALOG_FILE" ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"} | jq -r '
-  .[]
-  | select((.provisioning_role // "") == "postgresql" or (.provisioning_role // "") == "mongodb")
-  | [.ndb_version, .db_type, .os_type, .os_version, .db_version,
-     (.mongodb_edition // ""),
-     ((.deployment // []) | map(tostring) | sort | join("+"))]
-  | @tsv
-' | sort -u > "$EXPECTED_ROWS"
+read_records "$MANIFEST_DIR" '
+  select(.status == "success")
+  | select(.validation.in_guest == "passed")
+  | select(.validation.artifact == "passed")
+  | select(.cleanup.artifact_validation_vm == "deleted")
+  | {image_name, finished_at, matrix_row}' > "$TMPDIR/manifests.json"
+read_records "$CERTIFICATION_DIR" '
+  select(.status == "certified") | {image_name, ndb_version}' > "$TMPDIR/certifications.json"
 
-MANIFEST_FILES=()
-if [[ -d "$MANIFEST_DIR" ]]; then
-  while IFS= read -r -d '' manifest_file; do
-    MANIFEST_FILES+=("$manifest_file")
-  done < <(find "$MANIFEST_DIR" -maxdepth 1 -type f -name '*.json' -print0)
-fi
+# An image is the newest validated build with the content an entry asks for.
+# A pairing is certified only if that same image passed on that NDB version.
+REPORT=$(catalog_images "$CATALOG_FILE" ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"} | jq \
+  --slurpfile manifests "$TMPDIR/manifests.json" \
+  --slurpfile certifications "$TMPDIR/certifications.json" "$CATALOG_IMAGE_SPEC_JQ"'
+  [ .[]
+    | select(.provisioning_role == "postgresql" or .provisioning_role == "mongodb")
+    | . as $entry
+    | ([$manifests[0][] | select((.matrix_row // {} | image_spec) == ($entry | image_spec))]
+        | max_by(.finished_at // "") | .image_name // null) as $image
+    | $entry + {
+        image: $image,
+        certified: [.ndb_versions[] as $v
+          | select($image != null and any($certifications[0][]; .image_name == $image and .ndb_version == $v)) | $v]
+      }
+  ]')
 
-if [[ ${#MANIFEST_FILES[@]} -gt 0 ]]; then
-  jq -s -r '
-    .[]
-    | select(.status == "success")
-    | select(.validation.in_guest == "passed")
-    | select(.validation.artifact == "passed")
-    | select(.cleanup.artifact_validation_vm == "deleted")
-    | [.selection.ndb_version, .selection.db_type, .selection.os_type, .selection.os_version, .selection.db_version,
-       (.matrix_row.mongodb_edition // ""),
-       ((.matrix_row.deployment // []) | map(tostring) | sort | join("+"))]
-    | @tsv
-  ' "${MANIFEST_FILES[@]}" | sort -u > "$SUCCESS_ROWS"
-else
-  : > "$SUCCESS_ROWS"
-fi
+count() {
+  jq "$1" <<<"$REPORT"
+}
 
-comm -12 "$EXPECTED_ROWS" "$SUCCESS_ROWS" > "$COVERED_ROWS"
-comm -23 "$EXPECTED_ROWS" "$SUCCESS_ROWS" > "$MISSING_ROWS"
+image_count=$(count 'length')
+built_count=$(count 'map(select(.image)) | length')
+pairing_count=$(count 'map(.ndb_versions | length) | add // 0')
+certified_count=$(count 'map(.certified | length) | add // 0')
 
-buildable_count=$(wc -l < "$EXPECTED_ROWS" | tr -d ' ')
-covered_count=$(wc -l < "$COVERED_ROWS" | tr -d ' ')
-missing_count=$(wc -l < "$MISSING_ROWS" | tr -d ' ')
+printf 'Images built and validated: %s of %s\n' "$built_count" "$image_count"
+printf 'NDB version pairings certified: %s of %s\n' "$certified_count" "$pairing_count"
 
-printf 'Buildable rows: %s\n' "$buildable_count"
-printf 'Successful live rows: %s\n' "$covered_count"
-printf 'Missing live rows: %s\n' "$missing_count"
-
-if [[ "$missing_count" != "0" ]]; then
-  printf '\nMissing rows:\n'
-  printf 'ndb_version\tdb_type\tos_type\tos_version\tdb_version\tmongodb_edition\tdeployment\n'
-  cat "$MISSING_ROWS"
+if (( built_count < image_count )); then
+  printf '\nMissing images:\n'
+  printf 'ndb_versions\tdb_type\tos_type\tos_version\tdb_version\tmongodb_edition\tdeployment\n'
+  jq -r '.[] | select(.image | not)
+    | [(.ndb_versions | join(",")), .db_type, .os_type, .os_version, .db_version,
+       (.mongodb_edition // ""), ((.deployment // []) | join("+"))] | @tsv' <<<"$REPORT"
 
   if [[ "$SUGGEST_RUNS" == "true" ]]; then
-    printf '\nSuggested commands for missing rows:\n'
-    while IFS=$'\t' read -r ndb_version db_type os_type os_version db_version _mongodb_edition _deployment; do
+    printf '\nSuggested commands for missing images:\n'
+    while IFS=$'\t' read -r ndb_version db_type os_type os_version db_version; do
       print_build_command "$ndb_version" "$db_type" "$os_type" "$os_version" "$db_version"
-    done < "$MISSING_ROWS"
+    done < <(jq -r '.[] | select(.image | not)
+      | [.ndb_version, .db_type, .os_type, .os_version, .db_version] | @tsv' <<<"$REPORT")
   fi
+fi
 
+READY=$(jq -r '.[] | select(.image) | . as $entry | (.ndb_versions - .certified)[]
+  | [., $entry.image] | @tsv' <<<"$REPORT")
+if [[ -n "$READY" ]]; then
+  printf '\nBuilt but not certified:\n'
+  printf 'ndb_version\timage\n%s\n' "$READY"
+
+  if [[ "$SUGGEST_RUNS" == "true" ]]; then
+    printf '\nSuggested commands for certification, each against an NDB server of that version:\n'
+    while IFS= read -r ndb_version; do
+      printf 'scripts/ndb_e2e_validate.sh --ndb-version %q\n' "$ndb_version"
+    done < <(cut -f1 <<<"$READY" | sort -u)
+  fi
+fi
+
+if (( built_count < image_count || certified_count < pairing_count )); then
   exit 1
 fi

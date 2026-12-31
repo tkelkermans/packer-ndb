@@ -41,3 +41,29 @@ catalog_require_version() {
   printf 'Error: NDB version %s is not in %s (known versions: %s).\n' "$wanted" "$catalog" "${known:-none}" >&2
   return 1
 }
+
+# catalog_images FILE [VERSION...]
+# Print a JSON array with one item per image: ndb_versions holds the selected
+# releases that share it, and ndb_version one of them to build it with.
+catalog_images() {
+  local catalog=$1
+  shift
+  jq '
+    ($ARGS.positional) as $wanted
+    | [
+        .[]
+        | .ndb_versions |= (map(select(. as $v | ($wanted | length) == 0 or ($wanted | index($v))))
+            | sort_by(split(".") | map(tonumber)))
+        | select(.ndb_versions | length > 0)
+        | {ndb_version: .ndb_versions[0]} + .
+      ]
+  ' "$catalog" --args ${@+"$@"}
+}
+
+# jq function: the part of a row, entry or recorded matrix_row that decides
+# what the image contains. Rows with equal specs share an image.
+# shellcheck disable=SC2034  # used by the scripts that source this library
+CATALOG_IMAGE_SPEC_JQ='
+  def image_spec:
+    del(.ndb_version, .ndb_versions, .engine, .notes, .qualified_extensions_empty_reason);
+'

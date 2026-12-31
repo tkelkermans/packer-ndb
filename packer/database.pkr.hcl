@@ -41,7 +41,7 @@ source "nutanix" "ndb" {
   }
 
   image_name           = var.image_name
-  image_description    = "NDB ${var.ndb_version} ${var.db_type} ${var.db_version} on ${var.os_type} ${var.os_version}"
+  image_description    = "${var.db_type} ${var.db_version} on ${var.os_type} ${var.os_version} for NDB ${var.ndb_versions}"
   ssh_username         = "packer"
   ssh_private_key_file = "packer/id_rsa"
   ssh_timeout          = var.ssh_timeout

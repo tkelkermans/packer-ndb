@@ -24,6 +24,7 @@ FILTER_DB_TYPES=true
 VALIDATE_BUILDS=false
 VALIDATE_ARTIFACTS=false
 WRITE_MANIFEST=false
+REBUILD=false
 EXTENSIONS_ONLY=false
 CONTINUE_ON_ERROR=false
 PREFLIGHT_ONLY=false
@@ -53,6 +54,7 @@ Options:
   --validate            Run in-guest validation after provisioning for each build
   --validate-artifact   Boot and validate each saved artifact after Packer succeeds
   --manifest            Write build manifests for each live build
+  --rebuild             Build every selected image even when an identical one already exists
   --preflight           Check live Prism/source-image readiness for each selected row without invoking Packer
   --dry-run             Forward --dry-run to each build.sh invocation (no Prism credentials needed)
   --extensions-only     Only run PostgreSQL rows with installable qualified extensions and select --extensions all-qualified
@@ -185,6 +187,9 @@ while [[ $# -gt 0 ]]; do
     --manifest)
       WRITE_MANIFEST=true
       ;;
+    --rebuild)
+      REBUILD=true
+      ;;
     --preflight)
       PREFLIGHT_ONLY=true
       ;;
@@ -246,15 +251,6 @@ fi
 
 if [[ "${SKIP_MATRIX_VALIDATION:-false}" != "true" ]]; then
   "${SCRIPT_DIR}/scripts/matrix_validate.sh" "$CATALOG_FILE"
-fi
-
-CATALOG_VERSIONS=()
-while IFS= read -r ndb_version; do
-  CATALOG_VERSIONS+=("$ndb_version")
-done < <(catalog_versions "$CATALOG_FILE")
-if (( ${#CATALOG_VERSIONS[@]} == 0 )); then
-  echo "Error: ${CATALOG_FILE} lists no NDB versions." >&2
-  exit 1
 fi
 
 declare -a ACTIVE_PIDS=()
@@ -427,95 +423,88 @@ function os_allowed() {
   return 0
 }
 
-function ndb_allowed() {
-  local version=$1
-  if (( ${#INCLUDE_NDB[@]} > 0 )) && ! contains "$version" "${INCLUDE_NDB[@]}"; then
-    return 1
-  fi
-  return 0
-}
+for ndb_version in ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"}; do
+  catalog_require_version "$CATALOG_FILE" "$ndb_version" || exit 1
+done
 
-for ndb_version in "${CATALOG_VERSIONS[@]}"; do
-  if ! ndb_allowed "$ndb_version"; then
-    echo "--- Skipping NDB version ${ndb_version} (not selected) ---"
-    continue
-  fi
-
-  echo "--- Testing NDB version ${ndb_version} ---"
-
-  while IFS= read -r build; do
-    if (( TEST_FAILURES > 0 )) && [[ "$CONTINUE_ON_ERROR" != "true" ]]; then
-      break
-    fi
-    db_type=$(echo "$build" | jq -r '.db_type // ""')
-    if ! db_type_allowed "$db_type"; then
-      echo "--> Skipping db_type ${db_type} build per filters."
-      continue
-    fi
-    provisioning_role=$(echo "$build" | jq -r '.provisioning_role // "postgresql"')
-    if [[ "$provisioning_role" == "metadata" ]]; then
-      continue
-    fi
-    os_type=$(echo "$build" | jq -r '.os_type')
-    if ! os_allowed "$os_type"; then
-      echo "--> Skipping ${os_type} build per filters."
-      continue
-    fi
-
-    qualified_installable_extensions_count=$(echo "$build" | jq -r \
-      --argjson installable "$POSTGRES_INSTALLABLE_EXTENSIONS_JSON" \
-      '(.qualified_extensions // []) | map(select(. as $name | $installable | index($name))) | length')
-    if [[ "$EXTENSIONS_ONLY" == "true" && "$qualified_installable_extensions_count" -eq 0 ]]; then
-      continue
-    fi
-
-    os_version=$(echo "$build" | jq -r '.os_version')
-    db_version=$(echo "$build" | jq -r '.db_version')
-    source_image_uuid=$(source_image_uuid_for_os "$os_type" "$os_version")
-
-    echo "--> Testing build: ${db_type} on ${os_type} ${os_version} (DB ${db_version})"
-
-    (
-      set -euo pipefail
-      BUILD_ARGS=("${SCRIPT_DIR}/build.sh" --ci --ndb-version "$ndb_version" --db-type "$db_type" --os "$os_type" --os-version "$os_version" --db-version "$db_version")
-      if [[ "$PREFLIGHT_ONLY" == "true" ]]; then
-        BUILD_ARGS+=(--preflight)
-      fi
-      if [[ "$DRY_RUN" == "true" ]]; then
-        BUILD_ARGS+=(--dry-run)
-      fi
-      if [[ "$VALIDATE_BUILDS" == "true" ]]; then
-        BUILD_ARGS+=(--validate)
-      fi
-      if [[ "$VALIDATE_ARTIFACTS" == "true" ]]; then
-        BUILD_ARGS+=(--validate-artifact)
-      fi
-      if [[ "$WRITE_MANIFEST" == "true" ]]; then
-        BUILD_ARGS+=(--manifest)
-      fi
-      if [[ "$EXTENSIONS_ONLY" == "true" && "$provisioning_role" == "postgresql" ]]; then
-        BUILD_ARGS+=(--extensions all-qualified)
-      fi
-      if [[ -n "$CUSTOMIZATION_PROFILE" ]]; then
-        BUILD_ARGS+=(--customization-profile "$CUSTOMIZATION_PROFILE")
-      fi
-      if [[ -n "$source_image_uuid" ]]; then
-        BUILD_ARGS+=(--source-image-uuid "$source_image_uuid")
-      fi
-      "${BUILD_ARGS[@]}"
-    ) </dev/null &
-
-    ACTIVE_PIDS+=($!)
-    BUILD_LABELS[$!]="NDB ${ndb_version} ${db_type} ${db_version} on ${os_type} ${os_version}"
-    throttle
-  done < <(catalog_rows "$CATALOG_FILE" "$ndb_version" | jq -c '.[]')
-
+# One build per image, however many NDB versions share it.
+PLANNED_BUILDS=0
+while IFS= read -r build; do
   if (( TEST_FAILURES > 0 )) && [[ "$CONTINUE_ON_ERROR" != "true" ]]; then
     break
   fi
-done
+  db_type=$(echo "$build" | jq -r '.db_type // ""')
+  if ! db_type_allowed "$db_type"; then
+    echo "--> Skipping db_type ${db_type} build per filters."
+    continue
+  fi
+  provisioning_role=$(echo "$build" | jq -r '.provisioning_role // "postgresql"')
+  if [[ "$provisioning_role" == "metadata" ]]; then
+    continue
+  fi
+  os_type=$(echo "$build" | jq -r '.os_type')
+  if ! os_allowed "$os_type"; then
+    echo "--> Skipping ${os_type} build per filters."
+    continue
+  fi
+
+  qualified_installable_extensions_count=$(echo "$build" | jq -r \
+    --argjson installable "$POSTGRES_INSTALLABLE_EXTENSIONS_JSON" \
+    '(.qualified_extensions // []) | map(select(. as $name | $installable | index($name))) | length')
+  if [[ "$EXTENSIONS_ONLY" == "true" && "$qualified_installable_extensions_count" -eq 0 ]]; then
+    continue
+  fi
+
+  os_version=$(echo "$build" | jq -r '.os_version')
+  db_version=$(echo "$build" | jq -r '.db_version')
+  source_image_uuid=$(source_image_uuid_for_os "$os_type" "$os_version")
+  ndb_version=$(echo "$build" | jq -r '.ndb_version')
+  ndb_versions=$(echo "$build" | jq -r '.ndb_versions | join(", ")')
+  PLANNED_BUILDS=$((PLANNED_BUILDS + 1))
+
+  echo "--> Testing build: ${db_type} on ${os_type} ${os_version} (DB ${db_version}) for NDB ${ndb_versions}"
+
+  (
+    set -euo pipefail
+    BUILD_ARGS=("${SCRIPT_DIR}/build.sh" --ci --ndb-version "$ndb_version" --db-type "$db_type" --os "$os_type" --os-version "$os_version" --db-version "$db_version")
+    if [[ "$PREFLIGHT_ONLY" == "true" ]]; then
+      BUILD_ARGS+=(--preflight)
+    fi
+    if [[ "$DRY_RUN" == "true" ]]; then
+      BUILD_ARGS+=(--dry-run)
+    fi
+    if [[ "$VALIDATE_BUILDS" == "true" ]]; then
+      BUILD_ARGS+=(--validate)
+    fi
+    if [[ "$VALIDATE_ARTIFACTS" == "true" ]]; then
+      BUILD_ARGS+=(--validate-artifact)
+    fi
+    if [[ "$WRITE_MANIFEST" == "true" ]]; then
+      BUILD_ARGS+=(--manifest)
+    fi
+    if [[ "$REBUILD" == "true" ]]; then
+      BUILD_ARGS+=(--rebuild)
+    fi
+    if [[ "$EXTENSIONS_ONLY" == "true" && "$provisioning_role" == "postgresql" ]]; then
+      BUILD_ARGS+=(--extensions all-qualified)
+    fi
+    if [[ -n "$CUSTOMIZATION_PROFILE" ]]; then
+      BUILD_ARGS+=(--customization-profile "$CUSTOMIZATION_PROFILE")
+    fi
+    if [[ -n "$source_image_uuid" ]]; then
+      BUILD_ARGS+=(--source-image-uuid "$source_image_uuid")
+    fi
+    "${BUILD_ARGS[@]}"
+  ) </dev/null &
+
+  ACTIVE_PIDS+=($!)
+  BUILD_LABELS[$!]="NDB ${ndb_versions} ${db_type} ${db_version} on ${os_type} ${os_version}"
+  throttle
+done < <(catalog_images "$CATALOG_FILE" ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"} | jq -c '.[]')
 
 wait_for_all
+
+echo "Images selected: ${PLANNED_BUILDS}"
 
 if (( TEST_FAILURES > 0 )); then
   echo "--- ${TEST_FAILURES} requested test build(s) failed ---" >&2

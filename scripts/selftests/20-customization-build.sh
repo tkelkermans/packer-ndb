@@ -136,7 +136,7 @@ run_customization_dry_run_missing_ansible_tests() {
   output="$tmpdir/dry-run.out"
   mkdir -p "$tmpdir/bin"
 
-  for cmd in jq cksum dirname mktemp date tr sed rm cat; do
+  for cmd in jq cksum dirname mktemp date tr sed rm cat find sort bash "$(command -v sha256sum >/dev/null && echo sha256sum || echo shasum)"; do
     cmd_path=$(command -v "$cmd") || fail "selftest missing required command: $cmd"
     ln -s "$cmd_path" "$tmpdir/bin/$cmd"
   done
@@ -199,8 +199,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -e)
       case "$2" in
-        customization_extra_role_paths_file=*)
-          extra_paths_file=${2#customization_extra_role_paths_file=}
+        customization_paths_file=*)
+          extra_paths_file=${2#customization_paths_file=}
           ;;
       esac
       shift
@@ -209,7 +209,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 if [[ -n "$extra_paths_file" ]]; then
-  printf '["%s"]' "$NDB_SELFTEST_EXTRA_ROLES" > "$extra_paths_file"
+  printf '{"extra_role_paths":["%s"],"vars_files":[]}' "$NDB_SELFTEST_EXTRA_ROLES" > "$extra_paths_file"
 fi
 exit 0
 SH
@@ -302,7 +302,7 @@ run_build_extension_selection_tests() {
   grep -q '"postgres_ha_components": {' <<<"$output" || fail "dry-run should pass PostgreSQL HA components"
   grep -q '"patroni":' <<<"$output" || fail "dry-run should include Patroni HA component"
   grep -q '"etcd":' <<<"$output" || fail "dry-run should include etcd HA component"
-  grep -Eq 'Image name: ndb-2\.10-pgsql-18-Rocky Linux-9\.7-ha-[0-9]{14}' <<<"$output" || fail "default HA image name changed unexpectedly"
+  grep -Eq 'Image name: ndb-pgsql-18-Rocky Linux-9\.7-ha-[0-9a-f]{8}-[0-9]{14}' <<<"$output" || fail "default HA image name changed unexpectedly"
   ! grep -q 'ext-' <<<"$output" || fail "default image name should not include extension suffix"
 
   output=$(cd "$ROOT_DIR" && ./build.sh --ci --dry-run --ndb-version 2.10 --db-type pgsql --os Debian --os-version 12 --db-version 16 --source-image-name test-image 2>&1)
@@ -310,14 +310,14 @@ run_build_extension_selection_tests() {
   grep -q '"postgres_package_version_prefix": "16.12"' <<<"$output" || fail "Debian dry-run missing PostgreSQL package pin"
   grep -q '"postgres_package_use_archive": true' <<<"$output" || fail "Debian dry-run missing PostgreSQL archive pin flag"
   grep -q "PostgreSQL package pin: 16.12" <<<"$output" || fail "Debian dry-run did not summarize PostgreSQL package pin"
-  grep -Eq 'Image name: ndb-2\.10-pgsql-16-Debian-12-ha-pg16-12-[0-9]{14}' <<<"$output" || fail "Debian package pin missing from image name"
+  grep -Eq 'Image name: ndb-pgsql-16-Debian-12-ha-pg16-12-[0-9a-f]{8}-[0-9]{14}' <<<"$output" || fail "Debian package pin missing from image name"
 
   output=$(cd "$ROOT_DIR" && ./build.sh --ci --dry-run --ndb-version 2.10 --db-type pgsql --os "Rocky Linux" --os-version 9.7 --db-version 18 --extensions pgvector,postgis 2>&1)
   grep -q '"postgres_extensions": \[' <<<"$output" || fail "selected extensions missing from generated vars"
   grep -q '"pgvector"' <<<"$output" || fail "pgvector missing from generated vars"
   grep -q '"postgis"' <<<"$output" || fail "postgis missing from generated vars"
   grep -q "not release-note-qualified for this matrix row" <<<"$output" || fail "non-qualified extension warning missing"
-  grep -Eq 'Image name: ndb-2\.10-pgsql-18-Rocky Linux-9\.7-ha-ext-pgvector-postgis-[0-9]{14}' <<<"$output" || fail "selected extensions missing from HA image name"
+  grep -Eq 'Image name: ndb-pgsql-18-Rocky Linux-9\.7-ha-ext-pgvector-postgis-[0-9a-f]{8}-[0-9]{14}' <<<"$output" || fail "selected extensions missing from HA image name"
 
   if (cd "$ROOT_DIR" && ./build.sh --ci --dry-run --ndb-version 2.10 --db-type pgsql --os "Rocky Linux" --os-version 9.7 --db-version 18 --extensions not_real >/dev/null 2>&1); then
     fail "unknown PostgreSQL extension unexpectedly passed"
@@ -373,8 +373,8 @@ while [[ $# -gt 0 ]]; do
         customization_profile_file=*)
           profile_file=${2#customization_profile_file=}
           ;;
-        customization_extra_role_paths_file=*)
-          extra_paths_file=${2#customization_extra_role_paths_file=}
+        customization_paths_file=*)
+          extra_paths_file=${2#customization_paths_file=}
           ;;
       esac
       shift

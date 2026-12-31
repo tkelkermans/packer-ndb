@@ -36,9 +36,9 @@ Build (single matrix row):
 scripts/build_wizard.sh
 ```
 
-Useful `build.sh` flags: `--extensions none|all-qualified|csv-list`, `--source-image-uuid|--source-image-name|--source-image-uri` (override `images.json`), `--stage-source`, `--customization-profile NAME`, `--debug`, `--retain-failed-builder`.
+Useful `build.sh` flags: `--extensions none|all-qualified|csv-list`, `--source-image-uuid|--source-image-name|--source-image-uri` (override `images.json`), `--stage-source`, `--customization-profile NAME`, `--rebuild` (ignore reusable images), `--debug`, `--retain-failed-builder`.
 
-Matrix test suites (`test.sh` fans out to `build.sh` per row; skips RHEL unless `--allow-rhel`; stops at first failure unless `--continue-on-error`):
+Matrix test suites (`test.sh` runs `build.sh` once per distinct image, however many NDB versions share it; skips RHEL unless `--allow-rhel`; stops at first failure unless `--continue-on-error`):
 
 ```bash
 ./test.sh --include-ndb 2.10 --include-os "Rocky Linux" --validate --validate-artifact --manifest
@@ -60,7 +60,7 @@ Live NDB E2E provisioning (serialized — never run two against the same NDB ser
 
 ```bash
 op run --env-file=.env -- scripts/ndb_e2e_validate.sh --dry-run --limit 3
-op run --env-file=.env -- scripts/ndb_e2e_validate.sh --db-type pgsql --limit 1
+op run --env-file=.env -- scripts/ndb_e2e_validate.sh --ndb-version 2.10 --db-type pgsql --limit 1   # --ndb-version is required for live runs
 op run --env-file=.env -- scripts/ndb_e2e_validate.sh --preflight-images   # Prism image preflight before full runs
 ```
 
@@ -71,7 +71,7 @@ scripts/live_coverage_audit.sh --suggest-runs
 scripts/release_scaffold.sh 2.12 --from 2.11   # then human-review against new release notes
 ```
 
-Other scripts: `campaign_estimate.sh` (offline wall-clock estimate for a matrix run, from recorded manifest durations; refuses when no manifest records a completed build), `artifact_validate.sh` (boots disposable VM from saved image — live), `source_image_ssh_probe.sh` (proves cloud-init SSH works on a source image — live), `prism_image_activate.sh` (adds cluster placement — live, dry-run by default), `rhel_readiness.sh` (RHEL env check), `manifest.sh` / `prism.sh` / `source_images.sh` / `postgres_extensions.sh` / `args.sh` / `catalog.sh` / `vm_lifecycle.sh` (sourced libraries), `scripts/selftests/*.sh` (selftest suites).
+Other scripts: `campaign_estimate.sh` (offline wall-clock estimate for a matrix run, from recorded manifest durations; refuses when no manifest records a completed build), `artifact_validate.sh` (boots disposable VM from saved image — live), `source_image_ssh_probe.sh` (proves cloud-init SSH works on a source image — live), `prism_image_activate.sh` (adds cluster placement — live, dry-run by default), `rhel_readiness.sh` (RHEL env check), `manifest.sh` / `prism.sh` / `source_images.sh` / `postgres_extensions.sh` / `args.sh` / `catalog.sh` / `build_key.sh` / `vm_lifecycle.sh` (sourced libraries), `scripts/selftests/*.sh` (selftest suites).
 
 ## Architecture
 
@@ -92,7 +92,9 @@ ndb/catalog.json entry  →  build.sh (selection + ansible-vars JSON in /tmp)
 - **NDB versions** share one Ansible tree (`ansible/`). The NDB version must never affect image content: no Ansible file may read `ndb_version` (a selftest enforces this). A release that needs different values gets its own catalog entry; editing a shared entry changes every release it lists. `release_scaffold.sh` adds a new version. `ndb/<ver>/` holds release notes and reviews only.
 - **Source images** resolve via `images.json` (URL, or `env_var` indirection for licensed RHEL: `NDB_RHEL_9_6_IMAGE_URI`/`NDB_RHEL_9_7_IMAGE_URI`/`NDB_RHEL_9_8_IMAGE_URI`/`NDB_RHEL_10_IMAGE_URI`), overridable by UUID/name/URI flags. Public URLs rot: HEAD-check before trusting or editing `images.json` — Prism `ImageCreate ... 404` means bad source URL, not an Ansible problem.
 - **Customization profiles** (`customizations/profiles/*.yml`; secrets-bearing ones in git-ignored `customizations/local/`) inject extra Ansible roles at the four hook phases above.
-- **Image naming**: `ndb-<ndb>-<db_type>-<dbver>-<os>-<osver>[-ha][-pgX-Y][-ext-...]-<timestamp>`.
+- **Image naming**: `ndb-<db_type>-<dbver>-<os>-<osver>[-ha][-pgX-Y][-ext-...]-<key8>-<timestamp>`. The NDB versions are in the image description and manifest.
+- **Build key** (`scripts/build_key.sh`, `build_inputs_json` in `build.sh`): a hash of everything that determines image content. `build.sh` reuses an image with the same key if it is recent (`NDB_IMAGE_MAX_AGE_DAYS`, default 30), validated as requested and still in Prism. **Any new input that affects image content must be added to the key**, with a case in `scripts/selftests/80-build-once.sh`; otherwise an outdated image is silently reused.
+- **Certifications** (`certifications/*.json`, git-ignored): written by `ndb_e2e_validate.sh` when one image passes on one NDB version. A build manifest never implies certification.
 - `logs/` is git-ignored debug output; `source/` is read-only vendor docs.
 
 ## Behavioral constraints that are easy to get wrong
