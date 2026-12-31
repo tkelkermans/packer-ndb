@@ -1,307 +1,202 @@
-# Architecture Proposal
+# Architecture Proposal: Build Once, Certify Per Release
 
-Status: **proposal, not adopted.** Raised 2026-12-31 against commit `57c9efb`.
-
-This document argues for three structural changes to the image factory, and
-for doing them in a specific order. It is not a rewrite plan. The pipeline
-shape — matrix as single source of truth, Packer for capture, Ansible for
-configuration, Bash for orchestration — is the right shape for this problem
-and none of it is proposed for replacement.
-
-Every measurement below names the command that produces it, so the numbers can
-be re-checked rather than trusted.
+Status: **proposal.** Stage 1 is implemented; stages 2 to 4 are not started.
 
 ## Summary
 
-| | Change | Why | Stage |
-|---|---|---|---|
-| 1 | Shared Ansible role library with per-version overlays | ~8,000 duplicate lines, kept in lockstep by hand under a byte-identity guard | 3 |
-| 2 | Matrix as base catalog plus per-version deltas | 62 of 80 rows repeat verbatim across two releases | 3 |
-| 3 | Replace the FIFO build throttle with a worker pool | Head-of-line blocking; 3 of 99 rows proven on hardware | 1 (done) |
+The project builds one image per matrix row, and each row belongs to one NDB
+version. But the NDB version does not affect what goes into an image. The 99
+buildable rows need only 65 distinct images.
 
-The ordering is the argument. See [Sequencing](#sequencing).
+This proposal separates two things the matrix currently merges:
 
-## What stays
+- **Build:** produce each distinct image once.
+- **Certify:** record which NDB versions that image has been proven on.
 
-Three things are already right and should survive any restructuring.
-
-**Validation invariants are defined once.** `scripts/artifact_validate.sh`
-boots a disposable VM from the saved image and runs the same `validate_postgres`
-/ `validate_mongodb` roles the build used in-guest. The assertions are not
-reimplemented in Bash. This is the part that is hardest to get right, and it is
-right; keep it that way when roles move.
-
-**The common role is decomposed.** `ansible/<ver>/roles/common/tasks/` splits
-into `packages.yml`, `services.yml`, `storage.yml`, `grub.yml` and
-`debian_ndb_clone.yml`, largest 315 lines. No monolith remains.
-
-**The matrix is data with a schema validator.** For a support matrix that
-tracks someone else's release notes, data plus `scripts/matrix_validate.sh`
-beats code. Keep both.
+Packer, Ansible, the validation roles and most of the Bash stay as they are.
 
 ## Evidence
 
-### The Ansible trees are near-duplicates
+### The NDB version does not affect image content
+
+No Ansible role reads `ndb_version`. It selects the matrix file and the
+Ansible tree, and it appears in image names, VM names, the image description
+and manifests:
 
 ```bash
-diff -rq ansible/2.10 ansible/2.11      # no output: byte-identical
-diff -r  ansible/2.9  ansible/2.10      # 2 files, 20 changed lines
-for v in 2.9 2.10 2.11; do
-  echo "$v: $(find ansible/$v -type f | wc -l) files, $(find ansible/$v -type f -exec cat {} + | wc -l) lines"
-done
+grep -rn ndb_version ansible/*/roles ansible/*/playbooks   # no output
 ```
 
-`ansible/2.10` and `ansible/2.11` are byte-identical: 33 files, 3,962 lines
-each. `ansible/2.9` differs by 20 lines in two files — a Ubuntu 24.04 AppArmor
-workaround in `common/tasks/services.yml`, and one PostgreSQL 18 entry in
-`postgres/vars/main.yml`.
-
-Both deltas are correctly scoped today: NDB 2.9 has no Ubuntu 24.04 rows and no
-PostgreSQL 18 rows, so neither omission is a live defect. Confirm with:
+Removing that field from the buildable rows leaves 65 distinct entries:
 
 ```bash
-jq -r '.. | objects
-  | select(.provisioning_role? and .provisioning_role != "metadata")
-  | "\(.os_type) \(.os_version) \(.db_type) \(.db_version)"' ndb/2.9/matrix.json
+jq -s '[.[][] | select(.provisioning_role != "metadata") | del(.ndb_version)]
+  | {rows: length, distinct: (unique | length)}' ndb/*/matrix.json
 ```
 
-The cost is not a present bug, and it is not an unguarded risk either — see
-the next section. It is that roughly 8,000 lines exist so that three trees can
-differ by twenty, and that every change to any of them must be applied three
-times by hand.
+| | Rows | Distinct images |
+|---|---|---|
+| All buildable | 99 | 65 |
+| Without RHEL | 61 | 41 |
+| RHEL | 38 | 24 |
 
-### The drift guard enforces duplication rather than removing it
+Of the 65, 20 are shared by NDB 2.10 and 2.11, and 7 by all three versions.
+The other 38 belong to a single version, sometimes only because a release pins
+different HA component versions.
+
+### The Ansible trees are copies
+
+`ansible/2.10` and `ansible/2.11` are byte-identical. `ansible/2.9` lacks 20
+lines: an AppArmor workaround that applies only to Ubuntu 24.04, and the
+PostgreSQL 18 version mapping. NDB 2.9 has no buildable row for either, so all
+its rows would behave the same on the 2.10 tree.
 
 ```bash
-grep -c 'fail \"' scripts/selftests/80-docs-and-drift.sh     # 39 assertions
+diff -r ansible/2.10 ansible/2.11
+diff -r ansible/2.9 ansible/2.10
 ```
 
-`scripts/selftests/80-docs-and-drift.sh` contains two different kinds of
-control, and they deserve different verdicts.
+A selftest, `run_ansible_tree_drift_tests`, keeps the copies in step. The cost
+is therefore repeated work, not hidden drift.
 
-**The structural guard is good.** `run_ansible_tree_drift_tests` asserts that
-every version tree holds the same file set, that every file is byte-identical
-across trees, and that the exemption allowlist is not stale — an allowlisted
-file that has stopped differing must be removed. The allowlist is two entries:
+### One catalog can replace the matrices without losing anything
 
-```bash
-roles/common/tasks/services.yml   # version-specific guest workarounds
-roles/postgres/vars/main.yml      # per-version qualified PostgreSQL versions
+Across all three matrices, 238 rows (including metadata-only rows) reduce to
+148 catalog entries. Expanding those entries again reproduces every original
+row, with none added or missing. This was tested in a throwaway script;
+stage 2 turns it into a permanent test.
+
+## Target design
+
+### One support catalog
+
+Each entry describes one combination and lists the NDB versions that support it:
+
+```json
+{
+  "ndb_versions": ["2.10", "2.11"],
+  "db_type": "pgsql",
+  "db_version": "18",
+  "os_type": "Rocky Linux",
+  "os_version": "9.7",
+  "provisioning_role": "postgresql",
+  "ha_components": { "patroni": ["4.0.5"] }
+}
 ```
 
-This does catch the obvious failure mode. A fix applied to one tree and
-forgotten in the others fails the suite — everywhere except in those two
-files. So the correctness risk from triplication is genuinely low today, and
-the case for change 1 rests on maintenance cost, not on exposure.
+If a release needs different HA components, that is a separate entry, because
+it is a different image. Adding an NDB release means adding its version to the
+entries it supports, plus any new entries. That is a change a reviewer can
+check against the release notes.
 
-**The narrow gap is real but specific.** `common/tasks/services.yml` is
-allowlisted and is the 269-line file carrying the most OS-specific churn: the
-firewalld ordering-cycle fix, D-Bus anchoring, the chrony path, the AppArmor
-workaround. Changes there are exempt from the byte-identity check by
-construction. That is exactly where the 2.9/2.10 divergence sits.
+### One Ansible tree
 
-**The 33 text assertions are the weaker half.** The remaining checks are
-`grep` against source text, looped over the trees — task titles
-(`grep -q "Expose Debian-family chrony config at NDB expected path"`) and code
-fragments (`grep -q "use_devicesfile = 0"`). Eleven more target `README.md`.
-They work, but:
+`ansible/roles/` and `ansible/playbooks/` replace the per-version trees.
+Differences are expressed as conditions on the operating system or engine, as
+they already are today. If a release ever needs different image content, that
+becomes an explicit catalog field, so it also changes the image's identity.
 
-- they couple the suite to task *names*, so renaming a task is a test change;
-- they pass vacuously if an implementation changes while the matched string stays;
-- they grow linearly with every invariant worth protecting, in every tree.
+Old releases do not need a frozen copy of the code: a git tag provides one.
 
-Together these are compensating controls for duplication. The structural guard
-keeps the copies honest; it does not make the copies unnecessary. Remove the
-duplication and the guard has nothing left to compare, while most of the text
-assertions collapse to one copy each.
+### Images identified by their inputs
 
-### The matrix files repeat themselves
+Each image gets a build key: a hash of everything that determines its content.
 
-```bash
-wc -l ndb/*/matrix.json                                     # 4,058 total
-comm -12 \
-  <(jq -cS 'map(del(.ndb_version))|.[]' ndb/2.10/matrix.json | sort -u) \
-  <(jq -cS 'map(del(.ndb_version))|.[]' ndb/2.11/matrix.json | sort -u) | wc -l
-```
+- the catalog entry, without `ndb_versions`
+- the source image identity
+- the selected extensions and customization profile, including its roles
+- the Ansible roles and playbook, and the build cloud-init
 
-Dropping `ndb_version` — which is redundant with the file path — **62 of
-2.10's 80 distinct rows are byte-identical to rows in 2.11**. The 2.9/2.10
-overlap is 28. Across 4,058 lines of JSON there are on the order of 110
-distinct OS/engine/version tuples.
+A build is skipped when a successful manifest with the same key exists **and**
+its image is still in Prism.
 
-`release_scaffold.sh` therefore onboards a release by copying 1,384 lines and
-editing. The reviewable unit should be the delta against the new release
-notes, not the whole file.
+The key identifies inputs, not exact output. Most packages are not pinned to a
+patch version, so building the same key next month can give newer packages. The
+manifest should therefore record the build date and installed versions, and a
+maximum image age or a `--rebuild` flag should trigger refreshes.
 
-### Builds are throttled head-of-line
+Image names would drop the NDB version and gain a short form of the key.
 
-`test.sh` defaults to `--max-parallel 1`. Above 1, `throttle()` does:
+### Certification as its own record
 
-```bash
-wait_for_one "${ACTIVE_PIDS[0]}"        # test.sh, throttle()
-```
+A certification links a build key and Prism image UUID to an NDB version, with
+the end-to-end test result and date. Sharing an image does not remove any
+provisioning test: each NDB version must still pass its own.
 
-It waits on the *oldest* in-flight PID, so a finished slot is not reclaimed
-until the longest-running build at the head of the queue completes. `wait -n`
-reclaims whichever finishes first.
+`live_coverage_audit.sh` would then report two numbers: images built out of 65,
+and NDB version pairings certified out of 99.
 
-The serialization constraints the code is defending against are real but
-narrower than the throttle assumes: the `.env` 1Password FIFO must be entered
-once per campaign, and NDB E2E must be one-at-a-time per NDB server. Packer
-builds against Prism are not inherently serial; Prism import and placement load
-is a tuning concern, not a correctness one.
+## Stages
 
-Against 99 buildable rows, this is the difference between a campaign that can
-be run and one that cannot.
+### Stage 1: scheduling and estimates (done)
 
-```bash
-for f in ndb/*/matrix.json; do
-  echo "$f buildable=$(jq '[.. | objects
-    | select(.provisioning_role? and .provisioning_role != "metadata")] | length' "$f")"
-done                                    # 21 + 33 + 45 = 99
-```
+- `test.sh --max-parallel` gives a free slot to the next row as soon as any
+  build finishes. The default is still 1.
+- `scripts/campaign_estimate.sh` projects run time from recorded manifests.
 
-By OS: RHEL 38, Rocky 34, Ubuntu 19, Debian 8. By engine: pgsql 67, mongodb 32.
-`VALIDATION.md` records **3 paths proven on hardware**, two of them through
-NDB E2E.
+### Stage 2: one tree and one catalog
 
-## Proposed changes
+No lab is needed, because the result can be compared with today's.
 
-### 1. Shared role library with per-version overlays
+1. Save the build inputs for all 99 rows as a baseline: the resolved row, the
+   generated Ansible variables and the Packer variables.
+2. Merge the Ansible trees, using the 2.10 content.
+3. Introduce the catalog, and generate the current per-version view from it so
+   that existing scripts keep working.
+4. Move the scripts to the catalog and remove the generated view.
+5. Replace `release_scaffold.sh` and the tree drift test.
 
-Not a collapse to one tree. The parallel-tree layout buys something real:
-onboarding 2.12 cannot break 2.9. That freeze property is worth keeping.
+*Done when:* the inputs for all 99 rows match the baseline, apart from file
+paths, and CI passes.
 
-```text
-ansible/
-  roles/              shared implementation, one copy
-  2.9/
-    overlay/roles/    only what genuinely differs for 2.9
-    playbooks/site.yml
-    ansible.cfg
-  2.10/ ...
-  2.11/ ...
-```
+### Stage 3: build once
 
-`ANSIBLE_ROLES_PATH` already carries a search path — `build.sh` composes one
-today for customization profiles — so a version resolves its overlay first and
-falls back to the shared library. The freeze is preserved by pinning an
-overlay; what disappears is the copy-paste.
+Add the build key to manifests, skip builds that already exist, rename images
+and split certification from build records.
 
-Consequences:
+*Done when:* a dry run of the full matrix plans 65 builds rather than 99, and a
+changed role, source image or profile changes the key.
 
-- The Ubuntu 24.04 AppArmor workaround becomes one OS-conditional task, not a
-  decision about which trees get it.
-- `run_ansible_tree_drift_tests` can be deleted outright: with one
-  implementation there are no copies to compare and no allowlist to keep
-  honest. The 33 text assertions collapse to one copy each rather than being
-  looped over three trees.
-- `release_scaffold.sh` scaffolds an overlay, not a tree.
+### Stage 4: prove it in the lab
 
-### 2. Matrix as base catalog plus deltas
+Run the campaign on the smaller set of builds, certifying each image on every
+NDB version it supports. `VALIDATION.md` currently lists three proven paths.
 
-```text
-ndb/
-  catalog.json        distinct OS/engine/version tuples, defined once
-  2.11/matrix.json    adds / removes / re-pins against the catalog
-```
+The live campaign workflow uses GitHub-hosted runners, which cannot reach a
+Prism Central on a private network. That setup needs a self-hosted runner
+inside the lab. On a public repository, such a runner must never run code from
+untrusted pull requests.
 
-`matrix_validate.sh` gains a resolution step and keeps every current rule.
-Downstream consumers — `build.sh`, `test.sh`, `live_coverage_audit.sh` — should
-read a resolved matrix and not know the difference.
+*Done when:* the non-RHEL images are built and certified. RHEL remains blocked
+by [issue #2](https://github.com/tkelkermans/packer-ndb/issues/2).
 
-The point is reviewability. "2.11 adds these four rows and re-pins Patroni"
-can be checked against release notes. A 1,668-line file cannot.
+## What does not change
 
-### 3. Worker pool, correctly scoped serialization
-
-- ~~Replace `wait_for_one "${ACTIVE_PIDS[0]}"` with `wait -n`, reclaiming the
-  first slot to finish.~~ Done. `wait -n` needs bash 4.3+ and `wait -n -p`
-  needs 5.1+; rather than declare a floor the repo had never declared, both
-  are feature-detected and the old FIFO path remains as a fallback.
-- Keep E2E serialized per NDB server. Keep the single `op run` wrapper per
-  campaign. Stop treating ordinary Packer builds as mutually exclusive.
-- Raise the default above 1 only with a measured Prism concurrency ceiling.
-
-~~Mine the real durations before planning anything.~~ Done:
-`scripts/campaign_estimate.sh` aggregates the `started_at`, `finished_at` and
-`packer.duration_seconds` that `scripts/manifest.sh` already records, and
-projects the selected rows at a given concurrency. It counts only completed
-successful builds, separates measured rows from extrapolated ones, and refuses
-to print an estimate when no manifest records a completed build.
-
-## Non-goals
-
-- **Do not rewrite the Bash in Python or Go.** 12,104 lines across `build.sh`,
-  `test.sh` and `scripts/` is a lot, but it is orchestration around `packer`,
-  `ansible-playbook`, `jq` and `curl`. A rewrite trades hard-won operational
-  knowledge for type safety and buys no capability.
-- **Do not replace Packer, or add Terraform.** Nothing hurts here.
-- **Do not unify the `postgres` and `mongodb` roles.** They are genuinely
-  different. A shared interface would be abstraction for its own sake.
-- **Do not restructure `customizations/`.** The four hook phases are doing
-  their job, including as the proposed escape hatch for the RHEL blocker.
-
-## Sequencing
-
-The ordering matters more than any individual change.
-
-Three of 99 buildable rows are proven on hardware. The live campaign has never
-executed — `live-campaign.yml` shows zero runs. Restructuring now means every
-change is validated by static gates and text assertions, with the first real
-signal arriving whenever someone next builds against the lab. That is
-refactoring what cannot be tested.
-
-The byte-identity guard makes this worse rather than better for Stage 3, not
-by being weak but by being strong: it will keep passing right up until the
-moment the trees stop existing, and then it has nothing to say. The safety net
-that matters during the collapse is a real build, not a `cmp`.
-
-The duplication is stable, guarded, and currently harmless. It is not the fire.
-
-**Stage 1 — make verification cheap. Done.** `test.sh` now gives a freed slot
-to whichever build finishes first (`wait -n`, with the historical FIFO path
-kept as a fallback for bash below 4.3 and exercised by a selftest), and
-`scripts/campaign_estimate.sh` turns recorded manifest durations into a
-wall-clock projection. The default concurrency stays 1 until there is a
-measured Prism ceiling, which is question 2 below.
-*Exit met:* the scheduler no longer blocks on the slowest build, and a
-full-matrix run has a known cost as soon as there are manifests to measure.
-
-**Stage 2 — earn a safety net.** Run the five `live_campaign.sh` phases.
-Re-enable the auto-disabled `url-health.yml`. Make a real dent in the 38 RHEL
-rows behind issue #2.
-*Exit:* enough proven rows that a structural regression would be caught by a
-build rather than by a `grep`.
-
-**Stage 3 — remove the duplication.** Role library and overlays; matrix
-catalog and deltas; delete the drift assertions that become redundant.
-*Exit:* `diff -rq` between version trees is meaningless because there is one
-implementation.
-
-Doing Stage 3 first is the version of this that goes wrong.
+- **Packer and Ansible.** Neither is a bottleneck.
+- **The validation roles.** The build and `artifact_validate.sh` already share
+  them.
+- **The PostgreSQL and MongoDB roles.** They are different enough to stay
+  separate.
+- **Most of the Bash.** The exception to consider is `ndb_e2e_validate.sh`. At
+  about 1,600 lines it is mainly an API client, and Python would suit it better
+  if it needs major work. That is not part of these stages.
 
 ## Risks
 
-- **Role resolution order is subtle.** Overlay-shadows-library must not
-  silently half-apply. Needs a contract test asserting which role file won, in
-  the spirit of the OS-facts test added after the earlier common-role split.
-- **Stage 3 touches every build path at once.** It should land behind a full
-  campaign re-run, which is exactly why it is Stage 3.
-- **Higher concurrency pushes Prism harder.** Raise the default only against a
-  measured ceiling, not by assumption.
-- **Retiring the byte-identity guard removes the control that has been holding
-  the trees together.** It stops being meaningful the moment there is one
-  implementation, but it must not be switched off before that point. Delete it
-  in the same change that removes the copies, never ahead of it.
-- **Deleting text assertions loses real coverage** if the structural change
-  does not actually make them redundant. Delete each one only with the
-  duplication it guarded.
+| Risk | Mitigation |
+|---|---|
+| The build key misses an input, so an outdated image is reused | Test that changing each input changes the key; keep `--rebuild` |
+| Reused images miss security updates | Set a maximum image age |
+| One faulty image affects several NDB versions | Certify each version separately, and use the manifest to find affected images |
+| Renaming images breaks external automation | Announce the change, and keep the NDB versions in the image description |
+| Existing manifests have no build key | Treat them as history; do not reuse those images |
 
-## Open questions
+## Decisions needed
 
-1. Is the per-version freeze a hard requirement, or is "2.9 is frozen because
-   nobody edits it" sufficient? If the latter, the overlay layer can be thinner.
-2. What is the real Prism concurrent-import ceiling in this lab?
-3. Should the RHEL blocker (issue #2) gate Stage 2, or proceed in parallel? It
-   is 38 of 99 rows and the single largest coverage lever.
+1. Does anything outside this repository depend on the NDB version in image
+   names?
+2. How old may an image be before it must be rebuilt?
+3. Is there an NDB server available for each of 2.9, 2.10 and 2.11? Without
+   one, that version's rows cannot be certified.
+4. Is NDB 2.9 still needed? It accounts for 14 of the 65 distinct images on
+   its own.
