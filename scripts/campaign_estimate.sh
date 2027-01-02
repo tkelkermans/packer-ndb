@@ -147,12 +147,11 @@ EOF
   exit 1
 fi
 
-SELECTED_JSON=$(catalog_rows "$CATALOG_FILE" ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"} | jq --argjson allow_rhel "$([[ "$ALLOW_RHEL" == "true" ]] && echo true || echo false)" '
+SELECTED_JSON=$(catalog_images "$CATALOG_FILE" ${INCLUDE_NDB[@]+"${INCLUDE_NDB[@]}"} | jq --argjson allow_rhel "$([[ "$ALLOW_RHEL" == "true" ]] && echo true || echo false)" '
   [ .[]
     | select((.provisioning_role // "postgresql") != "metadata")
     | select($allow_rhel or ((.os_type // "") | test("RHEL|Red Hat") | not))
     | {
-        ndb_version: (.ndb_version // "unknown"),
         os_type: (.os_type // "unknown"),
         db_type: (.db_type // "unknown"),
         key: ((.os_type // "unknown") + "|" + (.db_type // "unknown"))
@@ -171,7 +170,7 @@ REPORT_JSON=$(jq -n \
       else (($s[$n / 2 - 1] + $s[$n / 2]) / 2)
       end;
 
-  # Estimate each selected row from the closest evidence available: the same
+  # Estimate each selected image from the closest evidence available: the same
   # OS and engine, failing that the same OS, failing that everything observed.
   ($observed | map(.total_seconds) | median) as $overall
   | ($observed | group_by(.key)
@@ -200,7 +199,7 @@ REPORT_JSON=$(jq -n \
           | sort_by(.bucket))
       },
       selected: {
-        rows: ($rows | length),
+        images: ($rows | length),
         basis: {
           exact: ($rows | map(select(.basis == "exact")) | length),
           os: ($rows | map(select(.basis == "os")) | length),
@@ -211,7 +210,7 @@ REPORT_JSON=$(jq -n \
         max_parallel: $max_parallel,
         serial_seconds: $serial,
         wall_clock_seconds: ([($serial / $max_parallel | ceil), $slowest] | max),
-        slowest_row_seconds: $slowest
+        slowest_build_seconds: $slowest
       }
     }')
 
@@ -240,7 +239,7 @@ while IFS=$'\t' read -r bucket samples secs; do
   printf '  %-40s %2s sample(s)  %s\n' "$bucket" "$samples" "$(humanize "$secs")"
 done < <(jq -r '.observed.by_bucket[] | [.bucket, .samples, .median_seconds] | @tsv' <<<"$REPORT_JSON")
 
-printf '\nSelected rows:     %s\n' "$(jq -r '.selected.rows' <<<"$REPORT_JSON")"
+printf '\nSelected images:   %s\n' "$(jq -r '.selected.images' <<<"$REPORT_JSON")"
 printf '  from an exact os/db match   %s\n' "$(jq -r '.selected.basis.exact' <<<"$REPORT_JSON")"
 printf '  from the same OS            %s\n' "$(jq -r '.selected.basis.os' <<<"$REPORT_JSON")"
 printf '  from the overall median     %s\n' "$(jq -r '.selected.basis.overall' <<<"$REPORT_JSON")"
@@ -248,11 +247,11 @@ printf '  from the overall median     %s\n' "$(jq -r '.selected.basis.overall' <
 printf '\nEstimate at --max-parallel %s:\n' "$(jq -r '.estimate.max_parallel' <<<"$REPORT_JSON")"
 printf '  serial total     %s\n' "$(humanize "$(jq -r '.estimate.serial_seconds' <<<"$REPORT_JSON")")"
 printf '  wall clock       %s\n' "$(humanize "$(jq -r '.estimate.wall_clock_seconds' <<<"$REPORT_JSON")")"
-printf '  slowest row      %s (a run cannot finish faster than this)\n' "$(humanize "$(jq -r '.estimate.slowest_row_seconds' <<<"$REPORT_JSON")")"
+printf '  slowest build    %s (a run cannot finish faster than this)\n' "$(humanize "$(jq -r '.estimate.slowest_build_seconds' <<<"$REPORT_JSON")")"
 
 overall_rows=$(jq -r '.selected.basis.overall' <<<"$REPORT_JSON")
 if (( overall_rows > 0 )); then
-  printf '\nNote: %s row(s) have no comparable build on record and fall back to the\n' "$overall_rows"
-  printf 'overall median. Treat the total as indicative until those rows are built.\n'
+  printf '\nNote: %s image(s) have no comparable build on record and fall back to the\n' "$overall_rows"
+  printf 'overall median. Treat the total as indicative until those images are built.\n'
 fi
 printf '\nPrism image import contention is not modelled; a high --max-parallel figure\nis a lower bound.\n'

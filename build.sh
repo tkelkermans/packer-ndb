@@ -18,6 +18,8 @@ source "${SCRIPT_DIR}/scripts/source_images.sh"
 source "${SCRIPT_DIR}/scripts/args.sh"
 # shellcheck source=scripts/catalog.sh
 source "${SCRIPT_DIR}/scripts/catalog.sh"
+# shellcheck source=scripts/build_key.sh
+source "${SCRIPT_DIR}/scripts/build_key.sh"
 # shellcheck source=scripts/postgres_extensions.sh
 source "${SCRIPT_DIR}/scripts/postgres_extensions.sh"
 
@@ -210,6 +212,7 @@ Options:
   --validate                Run in-guest validation checks after provisioning and fail the build on validation errors
   --validate-artifact       Boot the saved image in a disposable VM and validate it after Packer succeeds
   --manifest                Write a build manifest under manifests/ for live builds
+  --rebuild                 Build even when an identical image already exists
   --debug                   Enable PACKER_LOG and interactive Packer debug mode
   --retain-failed-builder   Keep a failed Packer builder VM for troubleshooting without enabling PACKER_LOG
   --ndb-version VERSION     NDB version to build
@@ -227,6 +230,7 @@ Options:
   -h, --help                Show this help and exit
 
 Environment:
+  NDB_IMAGE_MAX_AGE_DAYS=N     Reuse an identical image only if it is less than N days old (default: 30)
   SKIP_MATRIX_VALIDATION=true  Skip matrix validation (not recommended)
 EOF
 }
@@ -315,6 +319,71 @@ function image_entry_field() {
   local images_file=$2
   local field_name=$3
   jq -r --arg key "$image_key" --arg field_name "$field_name" '.[$key][$field_name] // ""' "$images_file"
+}
+
+# Everything that determines the content of the image. The Ansible variables
+# left out do not reach it: the NDB version and validation flag, paths on this
+# machine, and the RHEL registration, which is removed before capture.
+function build_inputs_json() {
+  local source_kind source_value source_identity ansible_digest packer_digest disk_size_gb boot_type
+  local customization_digest="" customization_paths=() path i
+
+  if [[ -n "$SOURCE_IMAGE_UUID_OVERRIDE" ]]; then
+    source_kind=prism-uuid source_value=$SOURCE_IMAGE_UUID_OVERRIDE
+  elif [[ -n "$SOURCE_IMAGE_NAME_OVERRIDE" ]]; then
+    source_kind=prism-name source_value=$SOURCE_IMAGE_NAME_OVERRIDE
+  elif [[ "$SOURCE_IMAGE_RESOLUTION_STATUS" != "resolved" ]]; then
+    source_kind=unresolved source_value=$SOURCE_IMAGE_REQUIRED_ENV_VAR
+  else
+    source_kind=uri source_value=$SOURCE_IMAGE_URI
+  fi
+  source_identity=$(build_key_source_identity "$source_kind" "$source_value") || return 1
+
+  ansible_digest=$(build_key_hash_paths "$SCRIPT_DIR" ansible/ansible.cfg ansible/playbooks ansible/roles) || return 1
+  packer_digest=$(build_key_hash_paths "$SCRIPT_DIR" packer/*.hcl packer/http/user-data) || return 1
+
+  if [[ "$CUSTOMIZATION_ENABLED" == "true" ]]; then
+    # Without ansible-playbook the profile cannot be read, so its roles and
+    # variable files are unknown.
+    [[ -s "$CUSTOMIZATION_PATHS_FILE" ]] || return 1
+    customization_paths=("$(customization_profile_abs_path)")
+    while IFS= read -r path; do
+      customization_paths+=("$path")
+    done < <(customization_profile_paths '.vars_files + .extra_role_paths')
+    for path in customizations/examples/*/roles customizations/local; do
+      customization_paths+=("${SCRIPT_DIR}/${path}")
+    done
+    for path in "${customization_paths[@]}"; do
+      [[ -e "$path" ]] || return 1
+    done
+    for i in "${!customization_paths[@]}"; do
+      customization_paths[i]=${customization_paths[i]#"$SCRIPT_DIR"/}
+    done
+    customization_digest=$(build_key_hash_paths "$SCRIPT_DIR" "${customization_paths[@]}") || return 1
+  fi
+
+  disk_size_gb=$(build_key_packer_var vm_disk_size_gb packer/variables.pkr.hcl)
+  boot_type=$(build_key_packer_var boot_type packer/variables.pkr.hcl)
+  [[ -n "$disk_size_gb" && -n "$boot_type" ]] || return 1
+
+  jq -nc \
+    --argjson vars "$ANSIBLE_VARS_JSON" \
+    --arg os_type "$OS_TYPE" --arg os_version "$OS_VERSION" \
+    --arg source_image "$source_identity" \
+    --arg disk_size_gb "$disk_size_gb" \
+    --arg boot_type "$boot_type" \
+    --arg ansible "$ansible_digest" --arg packer "$packer_digest" \
+    --arg customization "$customization_digest" \
+    '{
+      schema: 1,
+      os: {type: $os_type, version: $os_version},
+      source_image: $source_image,
+      vm: {disk_size_gb: $disk_size_gb, boot_type: $boot_type},
+      ansible_vars: ($vars | del(.ndb_version, .validate_build, .customization_repo_root,
+        .customization_profile_file, .rhel_subscription_enabled,
+        .rhel_subscription_org_id, .rhel_subscription_activation_key)),
+      files: {ansible: $ansible, packer: $packer, customization: $customization}
+    }'
 }
 
 function materialize_source_image() {
@@ -418,26 +487,21 @@ function customization_profile_abs_path() {
   fi
 }
 
-function customization_profile_extra_role_paths() {
-  local profile_file_path
-  local extra_paths_file
+# Read the paths a profile refers to into CUSTOMIZATION_PATHS_FILE. Leaves it
+# empty when there is no profile or no ansible-playbook to read it with.
+function load_customization_profile_paths() {
   local extract_playbook
 
-  if [[ "$CUSTOMIZATION_ENABLED" != "true" ]]; then
+  if [[ "$CUSTOMIZATION_ENABLED" != "true" ]] || ! command_is_available ansible-playbook; then
     return 0
   fi
 
-  if ! command_is_available ansible-playbook; then
-    return 0
-  fi
-
-  profile_file_path=$(customization_profile_abs_path)
-  extra_paths_file=$(mktemp -t ndb-customization-extra-role-paths.XXXXXX.json)
-  extract_playbook=$(mktemp -t ndb-customization-extra-role-paths.XXXXXX.yml)
-  TEMP_FILES+=("$extra_paths_file" "$extract_playbook")
+  CUSTOMIZATION_PATHS_FILE=$(mktemp -t ndb-customization-paths.XXXXXX.json)
+  extract_playbook=$(mktemp -t ndb-customization-paths.XXXXXX.yml)
+  TEMP_FILES+=("$CUSTOMIZATION_PATHS_FILE" "$extract_playbook")
 
   cat > "$extract_playbook" <<'YAML'
-- name: Extract customization profile role paths
+- name: Extract customization profile paths
   hosts: localhost
   gather_facts: false
   tasks:
@@ -446,11 +510,13 @@ function customization_profile_extra_role_paths() {
         file: "{{ customization_profile_file }}"
         name: customization_profile
 
-    - name: Write customization extra role paths
+    - name: Write the paths the profile refers to
       ansible.builtin.copy:
-        dest: "{{ customization_extra_role_paths_file }}"
+        dest: "{{ customization_paths_file }}"
         mode: "0600"
-        content: "{{ customization_profile.extra_role_paths | default([]) | to_json }}"
+        content: >-
+          {{ {'extra_role_paths': customization_profile.extra_role_paths | default([]),
+              'vars_files': customization_profile.vars_files | default([])} | to_json }}
       delegate_to: localhost
 YAML
 
@@ -458,13 +524,17 @@ YAML
   ansible-playbook \
     -i localhost, \
     -c local \
-    -e "customization_profile_file=${profile_file_path}" \
-    -e "customization_extra_role_paths_file=${extra_paths_file}" \
+    -e "customization_profile_file=$(customization_profile_abs_path)" \
+    -e "customization_paths_file=${CUSTOMIZATION_PATHS_FILE}" \
     "$extract_playbook" >/dev/null
+}
 
+# customization_profile_paths JQ_EXPRESSION: print absolute paths, one per line.
+function customization_profile_paths() {
+  [[ -s "$CUSTOMIZATION_PATHS_FILE" ]] || return 0
   jq -r --arg root "$SCRIPT_DIR" \
-    'if type == "array" then .[] else empty end | tostring | if startswith("/") then . else $root + "/" + . end' \
-    "$extra_paths_file"
+    "($1)"' | .[] | tostring | if startswith("/") then . else $root + "/" + . end' \
+    "$CUSTOMIZATION_PATHS_FILE"
 }
 
 function customization_roles_path_env() {
@@ -488,7 +558,7 @@ function customization_roles_path_env() {
 
   while IFS= read -r extra_role_path; do
     [[ -n "$extra_role_path" ]] && role_paths+=("$extra_role_path")
-  done < <(customization_profile_extra_role_paths)
+  done < <(customization_profile_paths .extra_role_paths)
 
   IFS=:
   printf 'ANSIBLE_ROLES_PATH=%s' "${role_paths[*]}"
@@ -759,6 +829,11 @@ EOF
 
   cat <<EOF
 
+Image reuse:
+  Build key: ${BUILD_KEY:-unavailable}
+  NDB versions sharing this image: $(jq -r 'join(", ")' <<<"$IMAGE_NDB_VERSIONS_JSON")
+  Plan: ${REUSE_PLAN}
+
 Generated identifiers:
   Image name: ${IMAGE_NAME}
   Image variant suffix: ${POSTGRES_IMAGE_NAME_SUFFIX:-none}
@@ -775,7 +850,7 @@ Packer variable preview:
   ansible_config_path=${ANSIBLE_CONFIG_PATH}
   ansible_roles_path_env=${ANSIBLE_ROLES_PATH_ENV:-default ansible.cfg roles_path}
   ansible_extra_vars_file=<temporary file created at runtime>
-  ndb_version=${NDB_VERSION}
+  ndb_versions=$(jq -r 'join(", ")' <<<"$IMAGE_NDB_VERSIONS_JSON")
   os_type=${OS_TYPE}
   os_version=${OS_VERSION}
   db_type=${DB_TYPE}
@@ -848,6 +923,8 @@ STAGE_SOURCE=false
 VALIDATE_BUILD=false
 VALIDATE_ARTIFACT=false
 WRITE_MANIFEST=false
+REBUILD=false
+IMAGE_MAX_AGE_DAYS="${NDB_IMAGE_MAX_AGE_DAYS:-30}"
 MANIFEST_FILE=""
 MANIFEST_FINALIZED=false
 CUSTOMIZATION_PROFILE_ARG=""
@@ -856,6 +933,7 @@ CUSTOMIZATION_PROFILE_NAME=""
 CUSTOMIZATION_ENABLED=false
 CUSTOMIZATION_NO_CUSTOMIZATIONS=false
 CUSTOMIZATION_SUMMARY_FILE=""
+CUSTOMIZATION_PATHS_FILE=""
 POSTGRES_EXTENSIONS_SELECTION="none"
 POSTGRES_SELECTED_EXTENSIONS_JSON="[]"
 POSTGRES_QUALIFIED_EXTENSIONS_JSON="[]"
@@ -881,6 +959,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --manifest)
       WRITE_MANIFEST=true
+      ;;
+    --rebuild)
+      REBUILD=true
       ;;
     --dry-run)
       DRY_RUN=true
@@ -991,6 +1072,11 @@ if [[ "$DRY_RUN" != "true" && "$PREFLIGHT_ONLY" != "true" ]]; then
   ensure_file_exists "$PUBLIC_KEY_PATH"
 fi
 
+if ! [[ "$IMAGE_MAX_AGE_DAYS" =~ ^[0-9]+$ ]]; then
+  echo "Error: NDB_IMAGE_MAX_AGE_DAYS must be a whole number of days, got: ${IMAGE_MAX_AGE_DAYS}" >&2
+  exit 1
+fi
+
 CATALOG_FILE="ndb/catalog.json"
 ensure_file_exists "$CATALOG_FILE"
 validate_catalog "$CATALOG_FILE"
@@ -1016,6 +1102,7 @@ ensure_file_exists "$ANSIBLE_SITE_PLAYBOOK"
 ANSIBLE_CFG_PATH="ansible/ansible.cfg"
 ensure_file_exists "$ANSIBLE_CFG_PATH"
 ANSIBLE_CONFIG_PATH="ANSIBLE_CONFIG=${ANSIBLE_CFG_PATH}"
+load_customization_profile_paths
 ANSIBLE_ROLES_PATH_ENV=$(customization_roles_path_env)
 
 catalog_require_version "$CATALOG_FILE" "$NDB_VERSION" || exit 1
@@ -1160,6 +1247,36 @@ if is_rhel_os_type "$OS_TYPE"; then
   PREFETCH_SOURCE_IMAGE=true
 fi
 
+# --- Reuse an identical image when there is one ---
+IMAGE_NDB_VERSIONS_JSON=$(catalog_rows "$CATALOG_FILE" | jq -c --argjson row "$CONFIG" "$CATALOG_IMAGE_SPEC_JQ"'
+  [.[] | select(image_spec == ($row | image_spec)) | .ndb_version]')
+BUILD_KEY=""
+BUILD_KEY_SHORT="nokey"
+if BUILD_INPUTS_JSON=$(build_inputs_json) && BUILD_KEY=$(build_key_from_inputs "$BUILD_INPUTS_JSON"); then
+  BUILD_KEY_SHORT=${BUILD_KEY:0:8}
+elif [[ "$DRY_RUN" != "true" && "$PREFLIGHT_ONLY" != "true" ]]; then
+  echo "Error: could not compute the build key. Every Ansible, Packer and customization file must be readable, and sha256sum or shasum must be installed." >&2
+  exit 1
+fi
+
+REUSE_PLAN="build a new image"
+if [[ "$REBUILD" == "true" ]]; then
+  REUSE_PLAN="build a new image (--rebuild)"
+elif [[ -n "$BUILD_KEY" ]]; then
+  while IFS=$'\t' read -r reuse_uuid reuse_name reuse_finished_at; do
+    if [[ "$DRY_RUN" == "true" || "$PREFLIGHT_ONLY" == "true" ]]; then
+      REUSE_PLAN="reuse ${reuse_name} (built ${reuse_finished_at}) if it is still in Prism"
+      break
+    fi
+    if prism_image_uuid_exists "$reuse_uuid"; then
+      echo "Reusing image: ${reuse_name} (${reuse_uuid}), built ${reuse_finished_at} from identical inputs."
+      echo "No build is needed. Use --rebuild to build it again."
+      exit 0
+    fi
+    echo "Image ${reuse_name} (${reuse_uuid}) was not found in Prism; not reusing it." >&2
+  done < <(build_key_candidates "${SCRIPT_DIR}/manifests" "$BUILD_KEY" "$IMAGE_MAX_AGE_DAYS" "$VALIDATE_BUILD" "$VALIDATE_ARTIFACT")
+fi
+
 if [[ "$DRY_RUN" == "true" || "$PREFLIGHT_ONLY" == "true" ]]; then
   if [[ -n "$SOURCE_IMAGE_UUID_OVERRIDE" ]]; then
     set_packer_source_fields "<not used>" "$SOURCE_IMAGE_UUID_OVERRIDE" "<not used>" "<not used>" \
@@ -1228,8 +1345,8 @@ POSTGRES_IMAGE_NAME_SUFFIX=$(postgres_join_image_name_suffixes \
 if [[ -n "$POSTGRES_IMAGE_NAME_SUFFIX" ]]; then
   IMAGE_VARIANT_SUFFIX="-${POSTGRES_IMAGE_NAME_SUFFIX}"
 fi
-IMAGE_NAME="ndb-${NDB_VERSION}-${DB_TYPE}-${DB_VERSION}-${OS_TYPE}-${OS_VERSION}${IMAGE_VARIANT_SUFFIX}-${TIMESTAMP}"
-VM_NAME_BASE=$(slugify "${NDB_VERSION}-${DB_TYPE}-${DB_VERSION}-${OS_TYPE}-${OS_VERSION}${IMAGE_VARIANT_SUFFIX}")
+IMAGE_NAME="ndb-${DB_TYPE}-${DB_VERSION}-${OS_TYPE}-${OS_VERSION}${IMAGE_VARIANT_SUFFIX}-${BUILD_KEY_SHORT}-${TIMESTAMP}"
+VM_NAME_BASE=$(slugify "${DB_TYPE}-${DB_VERSION}-${OS_TYPE}-${OS_VERSION}${IMAGE_VARIANT_SUFFIX}")
 VM_NAME="ndb-${VM_NAME_BASE:0:40}-${TIMESTAMP}"
 
 if [[ "$WRITE_MANIFEST" == "true" && "$DRY_RUN" != "true" && "$PREFLIGHT_ONLY" != "true" ]]; then
@@ -1246,6 +1363,9 @@ if [[ "$WRITE_MANIFEST" == "true" && "$DRY_RUN" != "true" && "$PREFLIGHT_ONLY" !
     --matrix-row-json "$CONFIG"
   CUSTOMIZATION_MANIFEST_JSON=$(customization_manifest_json)
   "$MANIFEST_HELPER" set-json --file "$MANIFEST_FILE" --key ".customization" --json-value "$CUSTOMIZATION_MANIFEST_JSON"
+  "$MANIFEST_HELPER" set --file "$MANIFEST_FILE" --key ".build.key" --value "$BUILD_KEY"
+  "$MANIFEST_HELPER" set-json --file "$MANIFEST_FILE" --key ".build.inputs" --json-value "$BUILD_INPUTS_JSON"
+  "$MANIFEST_HELPER" set-json --file "$MANIFEST_FILE" --key ".build.ndb_versions" --json-value "$IMAGE_NDB_VERSIONS_JSON"
   "$MANIFEST_HELPER" set-json --file "$MANIFEST_FILE" --key ".extensions.qualified" --json-value "$POSTGRES_QUALIFIED_EXTENSIONS_JSON"
   "$MANIFEST_HELPER" set-json --file "$MANIFEST_FILE" --key ".extensions.selected" --json-value "$POSTGRES_SELECTED_EXTENSIONS_JSON"
   "$MANIFEST_HELPER" set-json --file "$MANIFEST_FILE" --key ".extensions.not_release_note_qualified" --json-value "$POSTGRES_EXTENSION_WARNINGS_JSON"
@@ -1347,7 +1467,7 @@ PACKER_STATUS=0
   -var "ansible_config_path=${ANSIBLE_CONFIG_PATH}" \
   -var "ansible_roles_path_env=${ANSIBLE_ROLES_PATH_ENV}" \
   -var "ansible_extra_vars_file=${ANSIBLE_VARS_FILE}" \
-  -var "ndb_version=${NDB_VERSION}" \
+  -var "ndb_versions=$(jq -r 'join(", ")' <<<"$IMAGE_NDB_VERSIONS_JSON")" \
   -var "os_type=${OS_TYPE}" \
   -var "os_version=${OS_VERSION}" \
   -var "db_type=${DB_TYPE}" \

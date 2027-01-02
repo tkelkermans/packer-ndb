@@ -27,6 +27,8 @@ EVIDENCE_FILE=${NDB_E2E_EVIDENCE_FILE:-${NDB_E2E_TMP_ROOT}/ndb_e2e_results.jsonl
 LIMIT=0
 DB_TYPE_FILTER=""
 ROW_FILTER=""
+NDB_VERSION_FILTER=""
+CERTIFICATION_DIR=${NDB_E2E_CERTIFICATION_DIR:-$ROOT_DIR/certifications}
 DRY_RUN=false
 RERUN_PASSED=false
 PREFLIGHT_IMAGES=false
@@ -77,7 +79,12 @@ Usage: scripts/ndb_e2e_validate.sh [options]
 Runs serialized NDB software-profile and database-provisioning validation from
 the latest successful image manifest per buildable matrix row.
 
+A pass is recorded under certifications/ for that image and NDB version.
+
 Options:
+  --ndb-version VERSION    NDB version of the server under test. Required for
+                           live runs. It is recorded in the certification and is
+                           not checked against the server.
   --db-type pgsql|mongodb  Limit rows by database type
   --row-id ID              Run one row id from the generated targets
   --limit N                Stop after N attempted rows
@@ -101,6 +108,11 @@ while [[ $# -gt 0 ]]; do
     --db-type)
       require_option_value "$1" "$#"
       DB_TYPE_FILTER=$2
+      shift 2
+      ;;
+    --ndb-version)
+      require_option_value "$1" "$#"
+      NDB_VERSION_FILTER=$2
       shift 2
       ;;
     --row-id)
@@ -137,6 +149,13 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -n "$NDB_VERSION_FILTER" ]]; then
+  catalog_require_version "$ROOT_DIR/ndb/catalog.json" "$NDB_VERSION_FILTER" || exit 1
+elif [[ "$DRY_RUN" != "true" && "$PREFLIGHT_IMAGES" != "true" ]]; then
+  printf 'Error: --ndb-version is required for live runs: images are certified per NDB version, so state which version the server runs.\n' >&2
+  exit 1
+fi
 
 require_env() {
   local missing=0 var_name
@@ -234,7 +253,7 @@ short_row_key() {
 }
 
 expected_target_count() {
-  catalog_rows "$ROOT_DIR/ndb/catalog.json" | jq -r '
+  catalog_rows "$ROOT_DIR/ndb/catalog.json" ${NDB_VERSION_FILTER:+"$NDB_VERSION_FILTER"} | jq -r '
     [
       .[]
       | select(
@@ -255,7 +274,9 @@ generate_targets() {
   for manifest_candidate in "$ROOT_DIR"/manifests/*.json; do
     [[ -e "$manifest_candidate" ]] && manifest_files+=("$manifest_candidate")
   done
-  jq -s -r '
+  # An image serves every row with the same content, whichever NDB version it
+  # was built for.
+  jq -s -r "$CATALOG_IMAGE_SPEC_JQ"'
     def buildable:
       (.db_type == "pgsql" and .provisioning_role == "postgresql")
       or
@@ -264,20 +285,17 @@ generate_targets() {
       (.selection.db_type == "pgsql" and .selection.provisioning_role == "postgresql")
       or
       (.selection.db_type == "mongodb" and .selection.provisioning_role == "mongodb");
-    def matrix_key:
-      [.ndb_version,.db_type,.os_type,.os_version,.db_version] | @json;
-    def manifest_key:
-      [.selection.ndb_version,.selection.db_type,.selection.os_type,.selection.os_version,.selection.db_version] | @json;
 
     {
       matrix: [.[] | arrays[] | select(buildable)],
-      manifests: [.[] | objects | select(.status == "success" and manifest_buildable)]
+      manifests: [.[] | objects | select(.status == "success" and manifest_buildable)
+        | . + {spec: (.matrix_row // {} | image_spec)}]
     }
-    | (.manifests | group_by(manifest_key) | map(max_by(.finished_at // .started_at // ""))) as $latest
-    | ($latest | map({key: manifest_key, value: .}) | from_entries) as $manifest_by_key
+    | (.manifests | group_by(.spec) | map(max_by(.finished_at // .started_at // ""))) as $latest
     | .matrix[]
     | . as $row
-    | ($manifest_by_key[($row | matrix_key)] // empty) as $manifest
+    | ($row | image_spec) as $spec
+    | ($latest[] | select(.spec == $spec)) as $manifest
     | [
         $row.ndb_version,
         $row.db_type,
@@ -292,7 +310,7 @@ generate_targets() {
       ]
     | map(tostring)
     | join("|")
-  ' <(catalog_rows "$ROOT_DIR/ndb/catalog.json") ${manifest_files[@]+"${manifest_files[@]}"} | sort > "$TARGETS_FILE"
+  ' <(catalog_rows "$ROOT_DIR/ndb/catalog.json" ${NDB_VERSION_FILTER:+"$NDB_VERSION_FILTER"}) ${manifest_files[@]+"${manifest_files[@]}"} | sort > "$TARGETS_FILE"
 }
 
 api_url() {
@@ -1378,10 +1396,42 @@ record_result() {
   }' "$state_file" >> "$EVIDENCE_FILE"
 }
 
+certification_file() {
+  local ndb_version=$1 image_name=$2
+  printf '%s/%s--ndb-%s.json\n' "$CERTIFICATION_DIR" "$image_name" "$ndb_version"
+}
+
+# Certifications outlive the evidence file, which sits in a temporary directory.
+record_certification() {
+  local state_file=$1 ndb_version=$2 image_name build_key="" manifest target
+  image_name=$(jq -r '.image_name' "$state_file")
+  manifest="$ROOT_DIR/manifests/${image_name}.json"
+  if [[ -f "$manifest" ]]; then
+    build_key=$(jq -r '.build.key // ""' "$manifest")
+  fi
+  mkdir -p "$CERTIFICATION_DIR"
+  target=$(certification_file "$ndb_version" "$image_name")
+  jq --arg ndb_version "$ndb_version" --arg build_key "$build_key" \
+    --arg certified_at "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" '{
+      status: "certified",
+      ndb_version: $ndb_version,
+      image_name,
+      image_uuid,
+      build_key: $build_key,
+      row_id,
+      certified_at: $certified_at,
+      software_profile_id,
+      software_profile_version_id,
+      provision_operation_id,
+      database_id
+    }' "$state_file" > "${target}.tmp"
+  mv "${target}.tmp" "$target"
+  printf 'Certified %s on NDB %s\n' "$image_name" "$ndb_version"
+}
+
+# A row has passed when this exact image is certified on this NDB version.
 row_already_passed() {
-  local row_id=$1
-  [[ -f "$EVIDENCE_FILE" ]] || return 1
-  jq -e --arg row_id "$row_id" 'select(.row_id == $row_id and .status == "pass")' "$EVIDENCE_FILE" >/dev/null 2>&1
+  [[ -f "$(certification_file "$1" "$2")" ]]
 }
 
 preflight_target_images() {
@@ -1394,7 +1444,7 @@ preflight_target_images() {
     [[ -n "$DB_TYPE_FILTER" && "$db_type" != "$DB_TYPE_FILTER" ]] && continue
     row_id=$(row_id_for "$ndb_version" "$db_type" "$os_type" "$os_version" "$db_version" "$mongodb_edition" "$mongodb_deployments")
     [[ -n "$ROW_FILTER" && "$row_id" != "$ROW_FILTER" ]] && continue
-    if [[ "$RERUN_PASSED" != "true" ]] && row_already_passed "$row_id"; then
+    if [[ "$RERUN_PASSED" != "true" ]] && row_already_passed "$ndb_version" "$image_name"; then
       continue
     fi
     selected=$((selected + 1))
@@ -1452,7 +1502,7 @@ selected_targets_include_db() {
     # Mirror the main loop's skip of already-passed rows: otherwise --limit
     # runs demand profile env vars for rows that will not run and can miss
     # the ones that will.
-    if [[ "$RERUN_PASSED" != "true" ]] && row_already_passed "$row_id"; then
+    if [[ "$RERUN_PASSED" != "true" ]] && row_already_passed "$ndb_version" "$image_name"; then
       continue
     fi
 
@@ -1542,6 +1592,7 @@ run_target() {
   mv "${state_file}.tmp" "$state_file"
   validate_guest_database "$state_file" "$db_type" "$provision_ip"
   record_result "$state_file" pass ""
+  record_certification "$state_file" "$ndb_version"
   CURRENT_STATE_FILE=""
 }
 
@@ -1579,9 +1630,12 @@ main() {
   local total expected
   total=$(wc -l < "$TARGETS_FILE" | tr -d ' ')
   expected=$(expected_target_count)
-  if [[ "$total" != "$expected" ]]; then
-    printf 'Error: expected %s latest-success targets from the buildable matrix, got %s.\n' "$expected" "$total" >&2
+  if [[ "$total" -eq 0 ]]; then
+    printf 'Error: none of the %s selected rows has a successful build manifest. Build an image with --manifest first.\n' "$expected" >&2
     return 1
+  fi
+  if [[ "$total" != "$expected" ]]; then
+    printf 'Note: %s of %s selected rows have a built image. The other %s are not tested.\n' "$total" "$expected" "$((expected - total))"
   fi
   validate_row_filter_exists
   if [[ "$DRY_RUN" != "true" ]]; then
@@ -1599,7 +1653,7 @@ main() {
     local row_id
     row_id=$(row_id_for "$ndb_version" "$db_type" "$os_type" "$os_version" "$db_version" "$mongodb_edition" "$mongodb_deployments")
     [[ -n "$ROW_FILTER" && "$row_id" != "$ROW_FILTER" ]] && continue
-    if [[ "$DRY_RUN" != "true" && "$RERUN_PASSED" != "true" ]] && row_already_passed "$row_id"; then
+    if [[ "$DRY_RUN" != "true" && "$RERUN_PASSED" != "true" ]] && row_already_passed "$ndb_version" "$image_name"; then
       printf 'Skipping already passed row: %s\n' "$row_id"
       continue
     fi

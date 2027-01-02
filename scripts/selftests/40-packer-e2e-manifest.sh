@@ -148,145 +148,113 @@ run_manifest_tests() {
   pass "manifest helper"
 }
 run_live_coverage_audit_tests() {
-  local tmpdir manifest_dir output matrix_file
+  local tmpdir output catalog audit
   tmpdir=$(mktemp -d)
   trap 'rm -rf "$tmpdir"' RETURN
-  manifest_dir="$tmpdir/manifests"
-  matrix_file="$tmpdir/matrix.json"
+  catalog="$tmpdir/catalog.json"
   output="$tmpdir/coverage.out"
-  mkdir -p "$manifest_dir"
+  mkdir -p "$tmpdir/manifests" "$tmpdir/certifications"
+  audit=("$ROOT_DIR/scripts/live_coverage_audit.sh" --manifest-dir "$tmpdir/manifests"
+    --certification-dir "$tmpdir/certifications" --catalog "$catalog")
 
-  cat > "$matrix_file" <<'JSON'
+  cat > "$catalog" <<'JSON'
 [
-  {
-    "ndb_versions": ["9.99"],
-    "engine": "PostgreSQL Community Edition",
-    "db_type": "pgsql",
-    "os_type": "Rocky Linux",
-    "os_version": "9.9",
-    "db_version": "16",
-    "provisioning_role": "postgresql"
-  },
-  {
-    "ndb_versions": ["9.99"],
-    "engine": "PostgreSQL Community Edition",
-    "db_type": "pgsql",
-    "os_type": "Debian",
-    "os_version": "12",
-    "db_version": "18",
-    "provisioning_role": "postgresql"
-  },
-  {
-    "ndb_versions": ["9.99"],
-    "engine": "MongoDB",
-    "db_type": "mongodb",
-    "os_type": "Ubuntu Linux",
-    "os_version": "22.04",
-    "db_version": "8.0",
-    "provisioning_role": "mongodb"
-  },
-  {
-    "ndb_versions": ["9.99"],
-    "engine": "Metadata Only",
-    "db_type": "oracle",
-    "os_type": "Rocky Linux",
-    "os_version": "9.9",
-    "db_version": "23ai",
-    "provisioning_role": "metadata"
-  }
+  {"ndb_versions":["9.98","9.99"],"engine":"PostgreSQL Community Edition","db_type":"pgsql","os_type":"Rocky Linux","os_version":"9.9","db_version":"16","provisioning_role":"postgresql"},
+  {"ndb_versions":["9.99"],"engine":"PostgreSQL Community Edition","db_type":"pgsql","os_type":"Debian","os_version":"12","db_version":"18","provisioning_role":"postgresql"},
+  {"ndb_versions":["9.99"],"engine":"Metadata Only","db_type":"oracle","os_type":"Rocky Linux","os_version":"9.9","db_version":"23ai","provisioning_role":"metadata"}
 ]
 JSON
 
-  cat > "$manifest_dir/rocky.json" <<'JSON'
-{
-  "status": "success",
-  "selection": {
-    "ndb_version": "9.99",
-    "db_type": "pgsql",
-    "os_type": "Rocky Linux",
-    "os_version": "9.9",
-    "db_version": "16"
-  },
-  "validation": {
-    "in_guest": "passed",
-    "artifact": "passed"
-  },
-  "cleanup": {
-    "artifact_validation_vm": "deleted"
+  # audit_manifest IMAGE CATALOG_INDEX FINISHED_AT [ARTIFACT_RESULT]
+  audit_manifest() {
+    jq --arg image "$1" --argjson index "$2" --arg finished "$3" --arg artifact "${4:-passed}" '
+      .[$index] | {status: "success", image_name: $image, finished_at: $finished,
+        matrix_row: (. + {ndb_version: .ndb_versions[0]} | del(.ndb_versions)),
+        validation: {in_guest: "passed", artifact: $artifact},
+        cleanup: {artifact_validation_vm: "deleted"}}' "$catalog" > "$tmpdir/manifests/$1.json"
   }
-}
-JSON
-
-  cat > "$manifest_dir/mongodb.json" <<'JSON'
-{
-  "status": "success",
-  "selection": {
-    "ndb_version": "9.99",
-    "db_type": "mongodb",
-    "os_type": "Ubuntu Linux",
-    "os_version": "22.04",
-    "db_version": "8.0"
-  },
-  "validation": {
-    "in_guest": "passed",
-    "artifact": "passed"
-  },
-  "cleanup": {
-    "artifact_validation_vm": "deleted"
+  audit_certification() {
+    jq -n --arg image "$1" --arg version "$2" \
+      '{status: "certified", image_name: $image, ndb_version: $version}' > "$tmpdir/certifications/$1-$2.json"
   }
+
+  audit_manifest rocky-old 0 2026-01-01T00:00:00Z
+  audit_manifest debian-unproven 1 2026-01-01T00:00:00Z failed
+  audit_certification rocky-old 9.98
+
+  if "${audit[@]}" --suggest-runs --customization-profile customizations/local/repo.yml \
+    --source-image-uuid-map "debian-12=debian-uuid" >"$output" 2>&1; then
+    fail "coverage audit passed with a missing image"
+  fi
+  grep -q "Images built and validated: 1 of 2" "$output" || fail "coverage audit miscounted images: $(cat "$output")"
+  grep -q "NDB version pairings certified: 1 of 3" "$output" || fail "coverage audit miscounted certifications: $(cat "$output")"
+  grep -q $'^9.99\tpgsql\tDebian\t12\t18' "$output" || fail "coverage audit did not list the missing Debian image"
+  grep -q $'^9.99\trocky-old$' "$output" || fail "coverage audit did not list the uncertified pairing"
+  ! grep -q "oracle" "$output" || fail "coverage audit included a metadata-only entry"
+  grep -q -- "./build.sh --ci --validate --validate-artifact --manifest --ndb-version 9.99 --db-type pgsql --os Debian --os-version 12 --db-version 18 --customization-profile customizations/local/repo.yml --source-image-uuid debian-uuid" "$output" \
+    || fail "coverage audit did not suggest the Debian build"
+  grep -q -- "ndb_e2e_validate.sh --ndb-version 9.99" "$output" || fail "coverage audit did not suggest a certification run"
+
+  # A certification belongs to one image: a rebuild must be certified again.
+  audit_manifest rocky-new 0 2026-02-01T00:00:00Z
+  if "${audit[@]}" >"$output" 2>&1; then
+    fail "coverage audit passed with an uncertified rebuild"
+  fi
+  grep -q "NDB version pairings certified: 0 of 3" "$output" || fail "coverage audit carried a certification over to a rebuilt image"
+
+  # A damaged record is reported and does not hide the others.
+  printf '{' > "$tmpdir/manifests/damaged.json"
+  audit_manifest debian-new 1 2026-02-01T00:00:00Z
+  audit_certification rocky-new 9.98
+  audit_certification rocky-new 9.99
+  audit_certification debian-new 9.99
+  "${audit[@]}" >"$output" 2>&1 || fail "coverage audit failed with full coverage: $(cat "$output")"
+  grep -q "ignoring unreadable record: .*damaged.json" "$output" || fail "coverage audit hid a damaged manifest"
+
+  pass "live coverage audit counts images and certifications"
 }
+run_ndb_e2e_targets_and_certification_tests() {
+  local tmpdir output runner image="ndb-shared-image"
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf "$tmpdir"' RETURN
+  output="$tmpdir/out"
+  runner="$tmpdir/repo/scripts/ndb_e2e_validate.sh"
+  mkdir -p "$tmpdir/repo/manifests" "$tmpdir/repo/ndb"
+  cp -R "$ROOT_DIR/scripts" "$tmpdir/repo/scripts"
+  cat > "$tmpdir/repo/ndb/catalog.json" <<'JSON'
+[{"ndb_versions":["9.98","9.99"],"engine":"PostgreSQL Community Edition","db_type":"pgsql","os_type":"Rocky Linux","os_version":"9.9","db_version":"16","provisioning_role":"postgresql","notes":"new note"},
+ {"ndb_versions":["9.99"],"engine":"PostgreSQL Community Edition","db_type":"pgsql","os_type":"Debian","os_version":"12","db_version":"16","provisioning_role":"postgresql"}]
 JSON
+  jq -n --arg image "$image" '
+    {ndb_version:"9.98",engine:"PostgreSQL Community Edition",db_type:"pgsql",os_type:"Rocky Linux",os_version:"9.9",db_version:"16",provisioning_role:"postgresql",notes:"old note"} as $row
+    | {status:"success",image_name:$image,finished_at:"2026-01-01T00:00:00Z",build:{key:"abc"},
+       selection:$row,matrix_row:$row,artifact:{image_name:$image,image_uuid:"uuid-1"}}' > "$tmpdir/repo/manifests/$image.json"
 
-  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1; then
-    fail "live coverage audit unexpectedly passed with missing Debian row"
+  NDB_E2E_TARGETS_FILE="$tmpdir/targets" "$runner" --dry-run >"$output" 2>&1 || fail "E2E dry run failed: $(cat "$output")"
+  [[ "$(grep -c "$image" "$tmpdir/targets")" == "2" ]] || fail "one image did not serve both NDB versions: $(cat "$tmpdir/targets")"
+  grep -q "2 of 3 selected rows have a built image" "$output" || fail "E2E runner did not report untested rows"
+
+  NDB_E2E_TARGETS_FILE="$tmpdir/targets" "$runner" --dry-run --ndb-version 9.99 >"$output" 2>&1 || fail "E2E dry run for one version failed"
+  [[ "$(cut -d'|' -f1 "$tmpdir/targets")" == "9.99" ]] || fail "E2E runner selected rows of another NDB version"
+
+  if "$runner" --limit 1 >"$output" 2>&1; then
+    fail "live E2E ran without --ndb-version"
   fi
+  grep -q -- "--ndb-version is required" "$output" || fail "live E2E did not ask for --ndb-version: $(cat "$output")"
 
-  grep -q "Buildable rows: 3" "$output" || fail "coverage audit did not count buildable rows"
-  grep -q "Successful live rows: 2" "$output" || fail "coverage audit did not count successful rows"
-  grep -q "Missing live rows: 1" "$output" || fail "coverage audit did not count missing rows"
-  grep -q $'9.99\tpgsql\tDebian\t12\t18' "$output" || fail "coverage audit did not list missing Debian row"
-  ! grep -q "oracle" "$output" || fail "coverage audit included metadata-only row"
+  (
+    ROOT_DIR="$tmpdir/repo" CERTIFICATION_DIR="$tmpdir/certifications"
+    eval "$(sed -n '/^certification_file() {/,/^}/p; /^record_certification() {/,/^}/p; /^row_already_passed() {/,/^}/p' "$runner")"
+    jq -n --arg image "$image" '{row_id:"row",image_name:$image,image_uuid:"uuid-1",database_id:"db"}' > "$tmpdir/state.json"
+    record_certification "$tmpdir/state.json" 9.98 >/dev/null
+    row_already_passed 9.98 "$image" || exit 1
+    ! row_already_passed 9.99 "$image" || exit 1
+    ! row_already_passed 9.98 another-image || exit 1
+    jq -e '.status == "certified" and .ndb_version == "9.98" and .build_key == "abc" and .image_uuid == "uuid-1"' \
+      "$CERTIFICATION_DIR"/*.json >/dev/null
+  ) || fail "certification was not limited to one image and one NDB version"
 
-  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1; then
-    fail "live coverage audit suggestions unexpectedly passed with missing Debian row"
-  fi
-  grep -q "Suggested commands for missing rows:" "$output" || fail "coverage audit suggestions missing heading"
-  grep -q -- "./build.sh --ci --validate --validate-artifact --manifest --ndb-version 9.99 --db-type pgsql --os Debian --os-version 12 --db-version 18" "$output" || fail "coverage audit suggestions missing Debian build command"
-
-  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --source-image-uuid-map "debian-12=debian-uuid" --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1; then
-    fail "live coverage audit UUID suggestions unexpectedly passed with missing Debian row"
-  fi
-  grep -q -- "./build.sh --ci --validate --validate-artifact --manifest --ndb-version 9.99 --db-type pgsql --os Debian --os-version 12 --db-version 18 --source-image-uuid debian-uuid" "$output" || fail "coverage audit suggestions missing source image UUID"
-
-  if "$ROOT_DIR/scripts/live_coverage_audit.sh" --suggest-runs --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid-map "debian-12=debian-uuid" --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1; then
-    fail "live coverage audit customization suggestions unexpectedly passed with missing Debian row"
-  fi
-  grep -q -- "./build.sh --ci --validate --validate-artifact --manifest --ndb-version 9.99 --db-type pgsql --os Debian --os-version 12 --db-version 18 --customization-profile customizations/local/rhel-repositories.yml --source-image-uuid debian-uuid" "$output" || fail "coverage audit suggestions missing customization profile"
-
-  cat > "$manifest_dir/debian.json" <<'JSON'
-{
-  "status": "success",
-  "selection": {
-    "ndb_version": "9.99",
-    "db_type": "pgsql",
-    "os_type": "Debian",
-    "os_version": "12",
-    "db_version": "18"
-  },
-  "validation": {
-    "in_guest": "passed",
-    "artifact": "passed"
-  },
-  "cleanup": {
-    "artifact_validation_vm": "deleted"
-  }
-}
-JSON
-
-  "$ROOT_DIR/scripts/live_coverage_audit.sh" --manifest-dir "$manifest_dir" --catalog "$matrix_file" >"$output" 2>&1 || fail "coverage audit failed after all rows were covered: $(cat "$output")"
-  grep -q "Missing live rows: 0" "$output" || fail "coverage audit did not report full coverage"
-
-  pass "live coverage audit"
+  pass "E2E targets share images and certify per NDB version"
 }
 run_artifact_validate_tests() {
   local tmpdir failure_result success_result cleanup_result test_private_key test_public_key
@@ -663,7 +631,7 @@ run_ndb_e2e_validate_static_tests() {
       "$ROOT_DIR/scripts/ndb_e2e_validate.sh" --dry-run --limit 1
   ) >"$output" 2>&1 || status=$?
   [[ -d "$tmpdir" ]] || fail "E2E dry-run temp directory disappeared"
-  # Fresh clones have no manifests, so dry-run fails the coverage count — that is
+  # Fresh clones have no manifests, so dry-run reports that no image is built — that is
   # expected. The important check is that it never tries to create /private/tmp.
   ! grep -q '/private/tmp' "$output" || fail "E2E dry-run referenced /private/tmp: $(cat "$output")"
   [[ -e "$targets_file" || -d "$(dirname "$targets_file")" ]] \
@@ -671,7 +639,7 @@ run_ndb_e2e_validate_static_tests() {
   if [[ "$status" -eq 0 ]]; then
     grep -q "Attempted rows:" "$output" || fail "E2E dry-run succeeded without reporting attempted rows"
   else
-    grep -Eq 'expected .* latest-success targets|Attempted rows:' "$output" \
+    grep -Eq 'has a successful build manifest|Attempted rows:' "$output" \
       || fail "E2E dry-run failed for an unexpected reason: $(cat "$output")"
   fi
 
@@ -782,7 +750,7 @@ JSON
     || fail "campaign_estimate.sh computed the wrong median build duration"
 
   # metadata and RHEL rows are both excluded by default: 3 rows remain.
-  [[ "$(jq -r '.selected.rows' "$output")" == "3" ]] \
+  [[ "$(jq -r '.selected.images' "$output")" == "3" ]] \
     || fail "campaign_estimate.sh selected the wrong row set (metadata and RHEL must be excluded by default)"
   [[ "$(jq -r '.selected.basis.exact' "$output")" == "2" ]] \
     || fail "campaign_estimate.sh did not match the Rocky rows to their own bucket"
@@ -790,7 +758,7 @@ JSON
   if ! "$ROOT_DIR/scripts/campaign_estimate.sh" --manifests "$manifests" --allow-rhel --json --catalog "$matrix" >"$output" 2>/dev/null; then
     fail "campaign_estimate.sh --allow-rhel failed"
   fi
-  [[ "$(jq -r '.selected.rows' "$output")" == "4" ]] \
+  [[ "$(jq -r '.selected.images' "$output")" == "4" ]] \
     || fail "campaign_estimate.sh --allow-rhel did not include the RHEL row"
 
   # 3 rows at 1200s each, three at a time.

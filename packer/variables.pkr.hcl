@@ -80,8 +80,9 @@ variable "serialport" {
   default = true
 }
 
-variable "ndb_version" {
-  type = string
+variable "ndb_versions" {
+  type        = string
+  description = "NDB releases that support this image. Used only in the image description."
 }
 
 variable "db_type" {
